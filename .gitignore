@@ -1,0 +1,6 @@
+node_modules/
+dist/
+data/workspace.json
+data/workspace.json.*
+*.local
+*.log

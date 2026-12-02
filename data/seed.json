@@ -1,0 +1,362 @@
+{
+  "version": 1,
+  "revision": 0,
+  "workspace": {
+    "name": "Studio North"
+  },
+  "statuses": [
+    {
+      "id": "backlog",
+      "name": "Backlog",
+      "color": "#68738A"
+    },
+    {
+      "id": "in-progress",
+      "name": "In progress",
+      "color": "#6057E8"
+    },
+    {
+      "id": "in-review",
+      "name": "In review",
+      "color": "#CE7B16"
+    },
+    {
+      "id": "done",
+      "name": "Done",
+      "color": "#16805D"
+    }
+  ],
+  "members": [
+    {
+      "id": "maya",
+      "name": "Maya Chen",
+      "initials": "MC",
+      "color": "#7848D6"
+    },
+    {
+      "id": "jordan",
+      "name": "Jordan Lee",
+      "initials": "JL",
+      "color": "#2679BC"
+    },
+    {
+      "id": "aria",
+      "name": "Aria Patel",
+      "initials": "AP",
+      "color": "#AD4082"
+    },
+    {
+      "id": "sam",
+      "name": "Sam Rivera",
+      "initials": "SR",
+      "color": "#15846D"
+    }
+  ],
+  "items": [
+    {
+      "id": "website",
+      "key": "FP-1",
+      "title": "Website relaunch",
+      "kind": "project",
+      "parentId": null,
+      "description": "Refresh the marketing site and publish the new page templates.",
+      "statusId": "in-progress",
+      "priority": "high",
+      "assigneeId": "maya",
+      "startDate": "2026-11-25",
+      "dueDate": "2026-12-18",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "portal",
+      "key": "FP-2",
+      "title": "Customer portal",
+      "kind": "project",
+      "parentId": null,
+      "description": "Give customers a place to manage requests and review updates.",
+      "statusId": "backlog",
+      "priority": "medium",
+      "assigneeId": "jordan",
+      "startDate": "2026-12-07",
+      "dueDate": "2026-12-23",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "ops",
+      "key": "FP-3",
+      "title": "Operations playbook",
+      "kind": "project",
+      "parentId": null,
+      "description": "Document recurring operations and handover procedures.",
+      "statusId": "in-review",
+      "priority": "medium",
+      "assigneeId": "sam",
+      "startDate": "2026-11-25",
+      "dueDate": "2026-12-09",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "interviews",
+      "key": "FP-4",
+      "title": "Schedule stakeholder interviews",
+      "kind": "task",
+      "parentId": null,
+      "description": "Coordinate short interviews with the product and support teams.",
+      "statusId": "backlog",
+      "priority": "medium",
+      "assigneeId": "aria",
+      "startDate": null,
+      "dueDate": "2026-12-04",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "intake",
+      "key": "FP-5",
+      "title": "Review incoming requests",
+      "kind": "task",
+      "parentId": null,
+      "description": "Triage the current queue and identify work that needs a project.",
+      "statusId": "backlog",
+      "priority": "low",
+      "assigneeId": null,
+      "startDate": null,
+      "dueDate": null,
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "metrics",
+      "key": "FP-6",
+      "title": "Set up delivery metrics",
+      "kind": "task",
+      "parentId": null,
+      "description": "Agree on the metrics used in the weekly project review.",
+      "statusId": "in-progress",
+      "priority": "high",
+      "assigneeId": "sam",
+      "startDate": "2026-11-29",
+      "dueDate": "2026-12-03",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "guidelines",
+      "key": "FP-7",
+      "title": "Publish team working agreements",
+      "kind": "task",
+      "parentId": null,
+      "description": "Share the working agreements with everyone involved in delivery.",
+      "statusId": "done",
+      "priority": "low",
+      "assigneeId": "maya",
+      "startDate": "2026-11-25",
+      "dueDate": "2026-11-28",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "design",
+      "key": "FP-8",
+      "title": "Design and content",
+      "kind": "epic",
+      "parentId": "website",
+      "description": "Design the page layout and prepare launch content.",
+      "statusId": "in-progress",
+      "priority": "high",
+      "assigneeId": "maya",
+      "startDate": "2026-11-25",
+      "dueDate": "2026-12-08",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "hero",
+      "key": "FP-9",
+      "title": "Finalize homepage concepts",
+      "kind": "task",
+      "parentId": "design",
+      "description": "Share the two shortlisted concepts for design review.",
+      "statusId": "in-review",
+      "priority": "high",
+      "assigneeId": "aria",
+      "startDate": "2026-11-26",
+      "dueDate": "2026-12-02",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": [
+        {
+          "id": "sample-comment",
+          "body": "The second concept is ready for the next design review.",
+          "createdAt": "2026-12-01T11:30:00.000Z"
+        }
+      ]
+    },
+    {
+      "id": "copy",
+      "key": "FP-10",
+      "title": "Draft homepage copy",
+      "kind": "subtask",
+      "parentId": "hero",
+      "description": "Draft the hero, value propositions, and calls to action.",
+      "statusId": "done",
+      "priority": "medium",
+      "assigneeId": "aria",
+      "startDate": "2026-11-25",
+      "dueDate": "2026-11-30",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "migration",
+      "key": "FP-11",
+      "title": "Content migration",
+      "kind": "epic",
+      "parentId": "website",
+      "description": "Map current content and redirects to the new site.",
+      "statusId": "backlog",
+      "priority": "medium",
+      "assigneeId": "jordan",
+      "startDate": "2026-12-05",
+      "dueDate": "2026-12-12",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "redirects",
+      "key": "FP-12",
+      "title": "Audit redirect list",
+      "kind": "task",
+      "parentId": "migration",
+      "description": "Check each legacy URL against its destination.",
+      "statusId": "backlog",
+      "priority": "medium",
+      "assigneeId": "jordan",
+      "startDate": "2026-12-05",
+      "dueDate": "2026-12-08",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "qa",
+      "key": "FP-13",
+      "title": "Run launch readiness review",
+      "kind": "task",
+      "parentId": "website",
+      "description": "Confirm accessibility, performance, and analytics checks.",
+      "statusId": "backlog",
+      "priority": "urgent",
+      "assigneeId": "sam",
+      "startDate": "2026-12-15",
+      "dueDate": "2026-12-18",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "access",
+      "key": "FP-14",
+      "title": "Portal access",
+      "kind": "epic",
+      "parentId": "portal",
+      "description": "Plan the customer invitation and sign-in workflows.",
+      "statusId": "backlog",
+      "priority": "high",
+      "assigneeId": "jordan",
+      "startDate": "2026-12-07",
+      "dueDate": "2026-12-14",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "mapping",
+      "key": "FP-15",
+      "title": "Map request states",
+      "kind": "task",
+      "parentId": "portal",
+      "description": "Describe the states customers will see for a request.",
+      "statusId": "in-progress",
+      "priority": "medium",
+      "assigneeId": "aria",
+      "startDate": "2026-12-01",
+      "dueDate": "2026-12-07",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "checklist",
+      "key": "FP-16",
+      "title": "Review support handover checklist",
+      "kind": "task",
+      "parentId": "ops",
+      "description": "Walk through the handover with the support lead.",
+      "statusId": "in-review",
+      "priority": "high",
+      "assigneeId": "sam",
+      "startDate": "2026-11-28",
+      "dueDate": "2026-12-03",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "templates",
+      "key": "FP-17",
+      "title": "Write incident response template",
+      "kind": "task",
+      "parentId": "ops",
+      "description": "Capture contacts, responsibilities, and communication steps.",
+      "statusId": "done",
+      "priority": "medium",
+      "assigneeId": "maya",
+      "startDate": "2026-11-25",
+      "dueDate": "2026-12-01",
+      "createdAt": "2026-11-24T09:00:00.000Z",
+      "updatedAt": "2026-11-24T09:00:00.000Z",
+      "comments": []
+    }
+  ],
+  "activity": [
+    {
+      "id": "demo-event-1",
+      "itemId": "hero",
+      "itemTitle": "Finalize homepage concepts",
+      "action": "commented",
+      "detail": "Added a comment.",
+      "createdAt": "2026-12-01T11:30:00.000Z"
+    },
+    {
+      "id": "demo-event-2",
+      "itemId": "templates",
+      "itemTitle": "Write incident response template",
+      "action": "updated",
+      "detail": "Updated status to Done.",
+      "createdAt": "2026-12-01T08:15:00.000Z"
+    },
+    {
+      "id": "demo-event-3",
+      "itemId": "website",
+      "itemTitle": "Website relaunch",
+      "action": "created",
+      "detail": "Created a project at the workspace root.",
+      "createdAt": "2026-11-24T09:00:00.000Z"
+    }
+  ],
+  "nextItemNumber": 18
+}
