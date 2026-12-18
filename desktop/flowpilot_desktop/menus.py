@@ -50,10 +50,14 @@ class WorkspaceMenuBar(QMenuBar):
             self._add_action(file_menu, "Sign out", commands["sign_out"])
         self._add_action(file_menu, "Exit", commands["exit"], "Ctrl+Q")
 
-        edit_menu = self._add_menu("&Edit")
+        self.edit_menu = edit_menu = self._add_menu("&Edit")
         self._edit_project = self._add_action(edit_menu, "Edit project", commands["edit_project"])
         self._search = self._add_action(edit_menu, "Search workspace", commands["search"], "Ctrl+K")
         self._settings = self._add_action(edit_menu, "Workspace settings", commands["settings"])
+        self.superuser_action = None
+        if "superuser" in commands:
+            edit_menu.addSeparator()
+            self.superuser_action = self._add_action(edit_menu, "Superuser…", commands["superuser"])
 
         view_menu = self._add_menu("&View")
         self._views = self._add_choices(view_menu, views, self.view_selected)
@@ -65,7 +69,7 @@ class WorkspaceMenuBar(QMenuBar):
         if "console" in commands:
             self._add_action(view_menu, "Command console", commands["console"], "Ctrl+J")
 
-        help_menu = self._add_menu("&Help")
+        self.help_menu = help_menu = self._add_menu("&Help")
         self._add_action(help_menu, "Quick start", commands["help"], "F1")
         self._add_action(help_menu, "About FlowPilot", commands["about"])
 
@@ -122,6 +126,8 @@ class WorkspaceMenuBar(QMenuBar):
         if self.create_workspace_action is not None:
             self.create_workspace_action.setEnabled(can_read)
         self._settings.setEnabled(can_admin)
+        if self.superuser_action is not None:
+            self.superuser_action.setEnabled(can_admin and can_read)
         self._import.setEnabled(can_import)
         if self.import_workspace_action is not None:
             self.import_workspace_action.setEnabled(can_import)

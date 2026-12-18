@@ -1,0 +1,253 @@
+"""! Native list editing and saved checklists using portable plain-text comments."""
+
+import re
+from functools import partial
+
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QTextBlockFormat, QTextCursor, QTextListFormat
+from PySide6.QtWidgets import (
+    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QTextEdit, QToolButton,
+    QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
+)
+
+from ..core.comment_text import CHECKED, MAX_COMMENT_UNITS, UNCHECKED, checkbox_state
+
+
+_Marker = QTextBlockFormat.MarkerType
+_Style = QTextListFormat.Style
+
+
+def _kind(block):
+    if not block.textList():
+        return 'Text'
+    if block.blockFormat().marker() != _Marker.NoMarker:
+        return 'Checklist'
+    return 'Numbered' if block.textList().format().style() == _Style.ListDecimal else 'Bullets'
+
+
+class CommentEditor(QTextEdit):
+    """! Compose mixed paragraphs and native Qt lists without accepting pasted HTML."""
+
+    post_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAccessibleName('Write a comment')
+        self.setAcceptRichText(False)
+        self.setTabChangesFocus(True)
+        self.setMaximumHeight(105)
+
+    def format_lines(self, kind):
+        """! Format the current line or selected paragraphs as one undoable edit.
+
+        @param kind Text, Checklist, Bullets or Numbered.
+        """
+        cursor = self.textCursor()
+        first = self.document().findBlock(cursor.selectionStart())
+        # A selection ending at the next line's start does not include that line.
+        end = max(cursor.selectionStart(), cursor.selectionEnd() - 1)
+        previous = first.previous()
+        group = previous.textList() if previous.isValid() and _kind(previous) == kind else None
+        cursor.beginEditBlock()
+        block = first
+        while block.isValid() and block.position() <= end:
+            line = QTextCursor(block)
+            fmt = QTextBlockFormat()
+            if kind == 'Checklist':
+                checked = block.blockFormat().marker() == _Marker.Checked
+                fmt.setMarker(_Marker.Checked if checked else _Marker.Unchecked)
+            line.setBlockFormat(fmt)
+            if kind != 'Text':
+                if group is None:
+                    group = line.createList(_Style.ListDecimal if kind == 'Numbered' else _Style.ListDisc)
+                else:
+                    group.add(block)
+            block = block.next()
+        cursor.endEditBlock()
+        self.setFocus()
+
+    def body(self):
+        """! Serialize only list markers and literal text, with no HTML or external resources."""
+        lines = []
+        block = self.document().begin()
+        while block.isValid():
+            text = block.text().replace('\u2028', '\n')
+            if text.strip() and block.textList():
+                kind = _kind(block)
+                if kind == 'Checklist':
+                    prefix = CHECKED if block.blockFormat().marker() == _Marker.Checked else UNCHECKED
+                elif kind == 'Numbered':
+                    prefix = f'{block.textList().itemNumber(block) + 1}. '
+                else:
+                    prefix = '- '
+                text = prefix + text
+            lines.append(text)
+            block = block.next()
+        return '\n'.join(lines).strip()
+
+    def keyPressEvent(self, event):
+        """! Ctrl+Enter posts, Ctrl+Space checks a draft item. Enter keeps Qt list behavior."""
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if modifiers == Qt.KeyboardModifier.ControlModifier:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.post_requested.emit()
+                return
+            cursor = self.textCursor()
+            if event.key() == Qt.Key.Key_Space and _kind(cursor.block()) == 'Checklist':
+                fmt = cursor.blockFormat()
+                fmt.setMarker(_Marker.Unchecked if fmt.marker() == _Marker.Checked else _Marker.Checked)
+                cursor.setBlockFormat(fmt)
+                return
+        super().keyPressEvent(event)
+
+
+class CommentComposer(QWidget):
+    """! Formatting controls, editor and a post button for a supplied UTF-16 length limit."""
+
+    def __init__(self, limit=MAX_COMMENT_UNITS, parent=None):
+        super().__init__(parent)
+        self._limit = limit
+        self.editor = CommentEditor()
+        self.formats = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        toolbar = QHBoxLayout()
+        for title, symbol, tip in (
+            ('Text', 'Aa', 'Remove list formatting'),
+            ('Checklist', '☑', 'Make a checklist. Click a box or press Ctrl+Space to check it.'),
+            ('Bullets', '•', 'Make a bulleted list'),
+            ('Numbered', '1.', 'Make a numbered list'),
+        ):
+            button = QToolButton()
+            button.setText(f'{symbol}  {title}')
+            button.setAccessibleName(title)
+            button.setToolTip(tip)
+            button.setCheckable(True)
+            button.setStyleSheet('QToolButton:checked { background: palette(highlight); '
+                                 'color: palette(link); border-color: palette(link); }')
+            button.clicked.connect(partial(self.editor.format_lines, title))
+            toolbar.addWidget(button)
+            self.formats[title] = button
+        toolbar.addStretch()
+        layout.addLayout(toolbar)
+        layout.addWidget(self.editor)
+        footer = QHBoxLayout()
+        self.counter = QLabel()
+        self.counter.setProperty('role', 'muted')
+        footer.addWidget(self.counter)
+        footer.addStretch()
+        hint = QLabel('Ctrl+Enter')
+        hint.setProperty('role', 'muted')
+        footer.addWidget(hint)
+        self.post = QPushButton('Post comment')
+        self.post.setAutoDefault(False)
+        self.post.setProperty('primary', True)
+        footer.addWidget(self.post)
+        layout.addLayout(footer)
+        self.editor.post_requested.connect(self.post.click)
+        self.editor.textChanged.connect(self._refresh)
+        self.editor.cursorPositionChanged.connect(self._show_format)
+        self._refresh()
+
+    def _show_format(self):
+        cursor = self.editor.textCursor()
+        selected = _kind(self.editor.document().findBlock(cursor.selectionStart()))
+        self.editor.setPlaceholderText('Write a comment' if selected == 'Text' else '')
+        for name, button in self.formats.items():
+            button.setChecked(name == selected)
+
+    def _refresh(self):
+        self._show_format()
+        size = len(self.editor.body().encode('utf-16-le', errors='surrogatepass')) // 2
+        self.counter.setText(f'{size:,} / {self._limit:,}' if size <= self._limit else
+                             f'Remove {size - self._limit:,} characters')
+        self.post.setEnabled(0 < size <= self._limit)
+
+
+class _CommentDelegate(QStyledItemDelegate):
+    """! Wrap long IDs and URLs for display without changing their stored or copied text."""
+
+    def displayText(self, value, locale):
+        text = super().displayText(value, locale)
+        return re.sub(r'\S{32,}', lambda match: '\u200b'.join(match[0]), text)
+
+    def sizeHint(self, option, index):
+        width = self.parent().viewport().width()
+        sized = QStyleOptionViewItem(option)
+        # Reserve space for row padding and a scrollbar before computing wrap height.
+        sized.rect.setWidth(max(48, width - 30))
+        size = super().sizeHint(sized, index)
+        return QSize(min(size.width(), width), size.height())
+
+
+class CommentHistory(QListWidget):
+    """! Display literal comments with native checkboxes and rollback on write failure.
+
+    @param save_check Optional callback receiving comment ID, line number and checked state.
+        Return True on success. Omit the callback to display a read-only list.
+    """
+
+    def __init__(self, save_check=None, parent=None):
+        super().__init__(parent)
+        self._save_check = save_check
+        self.setAccessibleName('Saved comments')
+        self.setWordWrap(True)
+        self.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.setItemDelegate(_CommentDelegate(self))
+        self.setStyleSheet('QListWidget::item { padding: 3px 6px; }'
+                           'QListWidget::indicator:unchecked { border: 1px solid palette(link); '
+                           'border-radius: 2px; width: 12px; height: 12px; }')
+        self.itemChanged.connect(self._changed)
+
+    def load(self, entries):
+        """! Replace history with an iterable of (comment ID, time label, body) tuples."""
+        with QSignalBlocker(self):
+            self.clear()
+            for comment_id, stamp, body in entries:
+                header = QListWidgetItem(stamp)
+                header.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                font = header.font()
+                font.setBold(True)
+                header.setFont(font)
+                header.setForeground(self.palette().link())
+                header.setSizeHint(QSize(0, self.fontMetrics().height() + 14))
+                self.addItem(header)
+                for index, line in enumerate(body.split('\n')):
+                    checked = checkbox_state(line)
+                    text = line.rstrip('\r')
+                    row = QListWidgetItem()
+                    flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                    if checked is not None:
+                        text = text[len(CHECKED):]
+                        row.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                        row.setData(Qt.ItemDataRole.UserRole, (comment_id, index))
+                        self._strike(row, checked)
+                        if self._save_check is not None:
+                            flags |= Qt.ItemFlag.ItemIsUserCheckable
+                    elif text.startswith('- '):
+                        text = '•  ' + text[2:]
+                    row.setText(text)
+                    row.setFlags(flags)
+                    self.addItem(row)
+            if not self.count():
+                empty = QListWidgetItem('No comments yet.')
+                empty.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.addItem(empty)
+
+    @staticmethod
+    def _strike(row, checked):
+        font = row.font()
+        font.setStrikeOut(checked)
+        row.setFont(font)
+
+    def _changed(self, row):
+        location = row.data(Qt.ItemDataRole.UserRole)
+        if location is None or self._save_check is None:
+            return
+        checked = row.checkState() == Qt.CheckState.Checked
+        with QSignalBlocker(self):
+            if self._save_check(*location, checked):
+                self._strike(row, checked)
+            else:
+                row.setCheckState(Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked)

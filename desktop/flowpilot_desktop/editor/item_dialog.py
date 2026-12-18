@@ -5,10 +5,11 @@ from datetime import datetime
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
-    QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ..core.errors import WorkspaceError
+from .comments import CommentComposer, CommentHistory
 from .confirmation import confirmed_delete
 from .fields import ItemFields
 from .model import CHILD_KINDS, KIND_LABELS, item_path
@@ -147,23 +148,14 @@ class ItemDialog(QDialog):
     def _make_comments_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        self.comments = QListWidget()
-        self.comments.setAccessibleName('Saved comments')
-        self.comments.setWordWrap(True)
-        self.comments.setAlternatingRowColors(True)
+        self.comments = CommentHistory(self._save_check if self._can_edit else None)
         layout.addWidget(self.comments, 1)
-        self.comment = QPlainTextEdit()
-        self.comment.setAccessibleName('Write a comment')
-        self.comment.setPlaceholderText('Write a comment')
-        self.comment.setTabChangesFocus(True)
-        self.comment.setMaximumHeight(95)
-        self.comment.textChanged.connect(self._refresh_buttons)
-        layout.addWidget(self.comment)
-        self.post_button = QPushButton('Post comment')
+        composer = CommentComposer()
+        self.comment = composer.editor
+        self.post_button = composer.post
         self.post_button.clicked.connect(self._post_comment)
-        layout.addWidget(self.post_button, alignment=Qt.AlignmentFlag.AlignRight)
-        self.comment.setVisible(self._can_edit)
-        self.post_button.setVisible(self._can_edit)
+        layout.addWidget(composer)
+        composer.setVisible(self._can_edit)
         return tab
 
     def _current_item(self):
@@ -211,15 +203,8 @@ class ItemDialog(QDialog):
         self._refresh_comments()
 
     def _refresh_comments(self):
-        self.comments.clear()
-        for comment in reversed(self._current_item()['comments']):
-            time = _local_time(comment['createdAt'])
-            text = f"{time}\n{comment['body']}"
-            row = QListWidgetItem(text)
-            row.setToolTip(comment['body'])
-            self.comments.addItem(row)
-        if self.comments.count() == 0:
-            self._add_empty_row(self.comments, 'No comments yet.')
+        self.comments.load((comment['id'], _local_time(comment['createdAt']), comment['body'])
+                           for comment in reversed(self._current_item()['comments']))
 
     @staticmethod
     def _add_empty_row(widget, text):
@@ -234,7 +219,6 @@ class ItemDialog(QDialog):
         self.save_button.setEnabled(self._can_edit and bool(values['title']) and (self._creating or values != self._baseline))
         if not self._creating:
             self.open_child.setEnabled(self.children.currentItem() is not None)
-            self.post_button.setEnabled(bool(self.comment.toPlainText().strip()))
 
     def _write_action(self, action):
         self.feedback.hide()
@@ -268,10 +252,17 @@ class ItemDialog(QDialog):
         self._refresh_buttons()
 
     def _post_comment(self):
-        body = self.comment.toPlainText().strip()
-        if body and self._write_action({'type': 'addComment', 'id': self._item_id, 'body': body}):
+        if not self._can_edit or not self.post_button.isEnabled():
+            return
+        if self._write_action({'type': 'addComment', 'id': self._item_id, 'body': self.comment.body()}):
             self.comment.clear()
             self._refresh_comments()
+
+    def _save_check(self, comment_id, line, checked):
+        return self._can_edit and self._write_action({
+            'type': 'setCommentCheck', 'id': self._item_id, 'commentId': comment_id,
+            'line': line, 'checked': checked,
+        })
 
     def _navigate_parent(self):
         self._navigate(self._current_item()['parentId'])

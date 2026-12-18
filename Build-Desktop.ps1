@@ -5,10 +5,14 @@ Build FlowPilot.exe and a per-user, offline Windows x64 installer.
 Path to a 64-bit Python 3.11-3.14 interpreter used to create the isolated build environment.
 .PARAMETER Version
 Three-part Windows version. The default comes from package.json.
+.PARAMETER UpgradeLibrary
+Optional existing home JSON file. Also produce a machine-specific MSI with
+shortcuts to that library. Only the path is included in the second package.
 #>
 param(
     [string]$Python = 'python',
-    [string]$Version
+    [string]$Version,
+    [string]$UpgradeLibrary
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +29,15 @@ $executable = Join-Path $output 'FlowPilot.exe'
 $installer = Join-Path $output 'FlowPilot-Setup.msi'
 if (-not $Version) {
     $Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Raw | ConvertFrom-Json).version
+}
+if ($UpgradeLibrary) {
+    if (-not (Test-Path -LiteralPath $UpgradeLibrary -PathType Leaf)) {
+        throw 'The library home file is missing.'
+    }
+    $UpgradeLibrary = (Resolve-Path -LiteralPath $UpgradeLibrary).Path
+    if ($UpgradeLibrary -match '[\[\]]') {
+        throw 'MSI shortcut arguments interpret square brackets as property names. Choose a path without brackets.'
+    }
 }
 
 if (-not (Test-Path -LiteralPath $interpreter)) {
@@ -46,10 +59,30 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot create Windows resources.' }
     --distpath $output --workpath $build --specpath $build --paths $desktop `
     --icon $icon --version-file (Join-Path $build 'version.txt') --hidden-import PySide6.QtSvg `
     --add-data "$build\seed.json:data" --add-data "$PSScriptRoot\public\flowpilot.svg:public" `
+    --add-data "$build\desktop-version.txt:." `
     (Join-Path $windows 'start.py')
 if ($LASTEXITCODE -ne 0) { throw 'Cannot package the standalone executable.' }
 
-& $wix build -arch x64 -pdbtype none -d "Version=$Version" -d "Icon=$icon" -d "Executable=$executable" `
-    (Join-Path $windows 'FlowPilot.wxs') -out $installer
-if ($LASTEXITCODE -ne 0) { throw 'Cannot build the installer.' }
-Get-FileHash -LiteralPath $executable, $installer -Algorithm SHA256
+function New-FlowPilotInstaller([string]$Definition, [string]$Destination) {
+    & $wix build -arch x64 -pdbtype none -d "Version=$Version" -d "Icon=$icon" -d "Executable=$executable" `
+        $Definition -out $Destination
+    if ($LASTEXITCODE -ne 0) { throw "Cannot build $Destination." }
+}
+
+$definition = Join-Path $windows 'FlowPilot.wxs'
+New-FlowPilotInstaller $definition $installer
+$artifacts = @($executable, $installer)
+if ($UpgradeLibrary) {
+    # Keep the general installer portable. Only this local upgrade carries a library path.
+    $localDefinition = Join-Path $build 'LocalUpgrade.wxs'
+    $localInstaller = Join-Path $output 'FlowPilot-Update-This-PC.msi'
+    $document = New-Object System.Xml.XmlDocument
+    $document.Load($definition)
+    foreach ($shortcut in $document.GetElementsByTagName('Shortcut')) {
+        $shortcut.SetAttribute('Arguments', ('--library "{0}"' -f $UpgradeLibrary))
+    }
+    $document.Save($localDefinition)
+    New-FlowPilotInstaller $localDefinition $localInstaller
+    $artifacts += $localInstaller
+}
+Get-FileHash -LiteralPath $artifacts -Algorithm SHA256

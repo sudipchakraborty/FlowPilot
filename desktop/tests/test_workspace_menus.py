@@ -182,7 +182,9 @@ class WorkspaceMenuTest(unittest.TestCase):
         window = self.window("navigation")
         window.show()
         self.app.processEvents()
-        self.assertFalse(window.sidebar.findChildren(QListWidget))
+        # Projects live in the main tree. Only the personal workspace picker belongs here.
+        self.assertEqual(window.sidebar.findChildren(QListWidget), [window.sidebar.workspace_list])
+        self.assertFalse(window.sidebar.workspace_list.isVisible())
         tree = window.views.list_view.tree
 
         QTest.mouseClick(window.sidebar.projects, Qt.MouseButton.LeftButton)

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMessageBox,
+    QApplication, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMessageBox,
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -47,16 +47,22 @@ class WorkspaceWindow(QMainWindow):
     @param sign_out Optional callback ending the current session and reopening sign-in.
     @param workspace_actions Optional provider of create_workspace, workspace_choices and make_active.
     @param on_password_changed Optional handler for a saved sign-in at this destination.
+    @param owner_mail_settings Optional provider of the linked account's original email settings.
+    @param initial_theme Appearance for a new workspace without saved preferences.
+    @param superuser Optional local library administration command.
     """
 
     def __init__(self, repository, *, icon=None, settings=None, protected_paths=(), notifications=None,
                  connection_settings=None, connection_label=None, switch_workspace=None, sign_out=None, workspace_actions=None,
-                 sync_ms=0, on_password_changed=None, parent=None):
+                 sync_ms=0, on_password_changed=None, owner_mail_settings=None, initial_theme="system",
+                 superuser=None, parent=None):
         super().__init__(parent)
         self.repository = repository
         self.snapshot = repository.read()
         self._signed_account = getattr(repository, "account", None)
         self._password_changed = on_password_changed
+        self._owner_mail_settings = owner_mail_settings
+        self._superuser = superuser
         self._session_invalid = False
         self.notifications = notifications
         self.attachments = getattr(repository, "attachments", None)
@@ -85,7 +91,7 @@ class WorkspaceWindow(QMainWindow):
             self.setWindowIcon(icon)
         self._build_window(icon)
         self._build_menus(workspace_actions)
-        self._restore_preferences(self._saved_preferences)
+        self._restore_preferences(self._saved_preferences or {"theme": initial_theme})
         self._sync_timer = QTimer(self)
         if sync_ms:
             self._sync_job = BackgroundJob(self)
@@ -267,9 +273,12 @@ class WorkspaceWindow(QMainWindow):
             commands["switch"] = self._switch_workspace
         if self._sign_out is not None:
             commands["sign_out"] = self._sign_out
+        if self._superuser is not None:
+            commands["superuser"] = self._superuser
         if workspace_actions is not None:
-            commands.update(create_workspace=workspace_actions.create_workspace,
-                            workspace_choices=workspace_actions.workspace_choices,
+            if not getattr(self.repository, "is_remote", False):
+                commands["create_workspace"] = workspace_actions.create_workspace
+            commands.update(workspace_choices=workspace_actions.workspace_choices,
                             make_active=workspace_actions.make_active)
             if hasattr(workspace_actions, "activate_import"):
                 self._transfer = WorkspaceTransfer(
@@ -629,8 +638,8 @@ class WorkspaceWindow(QMainWindow):
     def _show_help(self):
         self._show_message(
             "FlowPilot quick start",
-            "Use File → Create workspace to start with an empty workspace. "
-            "Select Switch workspace at the bottom left or in File to sign in to another workspace.\n\n"
+            "Select + next to Workspaces to create one under your local account. "
+            "Click a workspace name to switch instantly. Use Switch workspace for another account or LAN host.\n\n"
             "Select the gear at the bottom left or your picture at the top right to edit your profile.\n\n"
             "Use File → Export workspace to copy the active workspace and File → Import workspace to open a separate copy.\n\n"
             "Choose Projects in the sidebar. Click + to show children, or double-click a project to open its work. "
@@ -643,7 +652,8 @@ class WorkspaceWindow(QMainWindow):
         )
 
     def _show_about(self):
-        self._show_message("About FlowPilot", "FlowPilot\nA native desktop workspace for planning and tracking projects.")
+        from .updater.release import VERSION
+        self._show_message("About FlowPilot", f"FlowPilot {VERSION}\nA native desktop workspace for planning and tracking projects.")
 
     def _show_workspace_info(self):
         location = str(self.workspace_path) if self.workspace_path is not None else "Managed by the workspace repository"
@@ -789,18 +799,40 @@ class WorkspaceWindow(QMainWindow):
         tabs = []
         if self.notifications is not None:
             from .notifications import NotificationSettingsPane
-            tabs.append(("Notifications", NotificationSettingsPane(
+            tabs.append(("Email && notifications", NotificationSettingsPane(
                 self.notifications, self.snapshot, authorize=self._require_live_admin,
+                open_owner_recovery=self._open_owner_recovery if self._owner_mail_settings else None,
             )))
         if self._connection_settings is not None:
             tabs.append(("Collaboration", self._connection_settings()))
         WorkspaceSettingsDialog(self.snapshot, self._dialog_dispatch(), parent=self, extra_tabs=tabs).exec()
         self._refresh_connection()
 
+    def _open_owner_recovery(self):
+        """! Configure the original sign-in's relay without switching the active workspace."""
+        from .notifications import NotificationSettingsPane
+
+        service, snapshot, authorize = self._owner_mail_settings()
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Recovery email — {snapshot['workspace']['name']}")
+        available = self.screen().availableGeometry()
+        dialog.resize(min(660, available.width() - 32), min(570, available.height() - 64))
+        column = QVBoxLayout(dialog)
+        column.addWidget(NotificationSettingsPane(service, snapshot, authorize=authorize))
+        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(dialog.reject)
+        column.addWidget(close)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
     def _require_live_admin(self):
         account = getattr(self.repository, "account", None)
         if self._session_invalid or (account is not None and account.role != "admin"):
             raise WorkspaceError("Sign in as an administrator to change these settings.", status=403)
+        if hasattr(self.repository, "authorize_mail_settings"):
+            self.repository.authorize_mail_settings()
 
     def _run_command(self, text):
         try:

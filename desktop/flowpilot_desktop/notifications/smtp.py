@@ -8,6 +8,7 @@ from email.message import EmailMessage
 from email.utils import formatdate
 from hashlib import sha256
 
+from .credentials import SmtpCredentials
 from .settings import SMTP_PASSWORD_ENV, SmtpSettings
 
 
@@ -21,15 +22,16 @@ class Notice:
     body: str
 
 
-def send_email(settings: SmtpSettings, notice: Notice) -> None:
+def send_email(settings: SmtpSettings, notice: Notice, *, credentials: SmtpCredentials | None = None) -> None:
     """! Deliver a notice through the configured SMTP relay.
 
     @param settings Relay configuration without the secret.
     @param notice Message and stable outbox identifier.
+    @param credentials Optional workspace vault adapter. Legacy callers use the environment.
     @throws OSError The connection or configured credential is unavailable.
     @throws SMTPException The relay rejects the mail transaction.
     """
-    password = os.environ.get(SMTP_PASSWORD_ENV)
+    password = credentials.password(settings) if credentials else os.environ.get(SMTP_PASSWORD_ENV)
     if settings.username and not password:
         raise OSError("The configured SMTP password is unavailable.")
     message = EmailMessage()

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QMessageBox, QPushButton, QToolButton
+from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QLineEdit, QMessageBox, QPushButton, QToolButton
 
 from flowpilot_desktop.collaboration.accounts import AccountStore
 from flowpilot_desktop.connections import SignInDialog
@@ -17,7 +17,7 @@ from flowpilot_desktop.create_workspace_dialog import CreateWorkspaceDialog
 from flowpilot_desktop.core.transfer import read_workspace_export
 from flowpilot_desktop.desktop_workspaces import DesktopWorkspaces
 from flowpilot_desktop.editor import ItemDialog
-from flowpilot_desktop.notifications import NotificationService
+from flowpilot_desktop.notifications import NotificationService, NotificationSettingsPane
 from flowpilot_desktop.workspace_library import WorkspaceLibrary, account_file
 from tests.test_core import seed_data
 
@@ -181,10 +181,13 @@ class DesktopWorkspaceTest(unittest.TestCase):
 
     def create(self, dialog):
         self.assertIsInstance(dialog, CreateWorkspaceDialog)
-        self.assertEqual(dialog.username.text(), "owner")
         dialog.name.setText("Design & Build")
-        dialog.password.setText("second password")
-        dialog.repeat.setText("second password")
+        if dialog.windowTitle() == "Import workspace":
+            self.assertEqual(dialog.username.text(), "owner")
+            dialog.password.setText("second password")
+            dialog.repeat.setText("second password")
+        else:
+            self.assertEqual(dialog.findChildren(QLineEdit), [dialog.name])
         dialog.submit.click()
         self.assertTrue(dialog.result(), dialog.feedback.text())
 
@@ -330,14 +333,179 @@ class DesktopWorkspaceTest(unittest.TestCase):
         menu = self.make_active_menu()
         self.assertTrue(menu["Design && Build"].isChecked())
         self.assertFalse(menu["Design && Build"].isEnabled())
-        self.modal(menu["Example"].trigger, self.login)
+        with patch.object(SignInDialog, "exec", return_value=0) as prompt:
+            menu["Example"].trigger()
+            prompt.assert_not_called()
         self.assertEqual(self.desktop.window.workspace_path, self.home)
         self.assertEqual(self.desktop.window.project_id, "second")
         self.assertEqual(self.controller().active_path, self.home)
-        self.modal(self.make_active_menu()["Design && Build"].trigger,
-                   lambda dialog: self.login(dialog, "second password"))
+        with patch.object(SignInDialog, "exec", return_value=0) as prompt:
+            self.make_active_menu()["Design && Build"].trigger()
+            prompt.assert_not_called()
         self.assertEqual(self.desktop.window.snapshot["items"][0]["title"], "New project")
         self.assertEqual((self.home.read_bytes(), account_file(self.home).read_bytes()), original)
+
+    def test_sidebar_add_switch_and_reopen_under_current_identity(self):
+        self.library.create("Other user", "owner", "other password")
+        self.modal(lambda: self.desktop.sign_in(self.home), self.login)
+        self.desktop.window._set_theme("dark")
+        sidebar = self.desktop.window.sidebar
+        self.assertEqual(sidebar.workspace_list.count(), 1)
+        self.assertTrue(sidebar.create_workspace_button.isVisible())
+        self.modal(sidebar.create_workspace_button.click, self.create)
+        created = self.desktop.active_path
+        self.assertNotEqual(created, self.home)
+        self.assertEqual(self.desktop.window.theme, "dark")
+        self.assertEqual(self.desktop.window.repository.account.username, "owner")
+        self.close_window()
+        self.desktop = self.controller()
+        self.modal(lambda: self.desktop.sign_in(self.desktop.active_path), self.login)
+        self.assertEqual(self.desktop.window.workspace_path, created)
+        for path in (self.home, created):
+            self.app.processEvents()
+            picker = self.desktop.window.sidebar.workspace_list
+            self.assertEqual(picker.count(), 2)
+            self.assertTrue(picker.isVisible())
+            items = [picker.item(row) for row in range(picker.count())]
+            self.assertEqual({item.text() for item in items}, {"Design & Build", "Example"})
+            target = next(item for item in items if item.data(Qt.UserRole) == path)
+            with patch.object(SignInDialog, "exec", return_value=0) as prompt:
+                QTest.mouseClick(picker.viewport(), Qt.LeftButton, pos=picker.visualItemRect(target).center())
+                prompt.assert_not_called()
+            self.assertEqual(self.desktop.window.workspace_path, path)
+            self.assertEqual(self.desktop.window.sidebar.workspace_list.currentItem().data(Qt.UserRole), path)
+            self.assertEqual(self.desktop.window.repository.account.username, "owner")
+
+        def select_original(dialog):
+            self.choose_workspace(dialog, self.home)
+            self.assertTrue(dialog.result())
+        self.modal(self.switch_button().click, select_original)
+        self.assertEqual(self.desktop.window.workspace_path, self.home)
+
+    def test_recovery_settings_in_a_personal_workspace_configure_the_original_sender(self):
+        self.modal(lambda: self.desktop.sign_in(self.home), self.login)
+        self.modal(self.file_action("Create workspace…").trigger, self.create)
+
+        def edit(dialog):
+            pane = dialog.findChild(NotificationSettingsPane)
+            pane.host.setText("mail.example.test")
+            pane.sender.setText("owner@example.test")
+            pane.save_button.click()
+            self.assertIn("saved", pane.message.text())
+
+        def settings(dialog):
+            pane = dialog.findChild(NotificationSettingsPane)
+            self.assertIsNotNone(pane.owner_recovery)
+            self.modal(pane.owner_recovery.click, edit)
+
+        self.modal(self.desktop.window.open_settings, settings)
+        self.assertEqual(self.desktop._services(self.home).notifications.settings().host, "mail.example.test")
+        self.assertFalse(self.desktop.window.notifications.settings().host)
+
+    def test_superuser_menu_requires_password_and_refreshes_the_sidebar_after_transfer(self):
+        from flowpilot_desktop.administration.dialog import SuperuserDialog
+        from flowpilot_desktop.administration.unlock import UnlockDialog
+
+        self.modal(lambda: self.desktop.sign_in(self.home), self.login)
+        window = self.desktop.window
+        window.repository.save_account("sam", "editor", "another password")
+        home_user = window.repository.account
+        personal, _ = self.library.create_for("Second", self.home, home_user)
+        self.desktop.make_active(personal)
+        self.desktop.make_active(self.home)
+        window = self.desktop.window
+        self.assertEqual(window.sidebar.workspace_list.count(), 2)
+        action = window.workspace_menu.superuser_action
+        self.assertIsNotNone(action)
+        self.assertTrue(action.isEnabled())
+
+        def unlock(dialog):
+            self.assertIsInstance(dialog, UnlockDialog)
+            dialog.password.setText("wrong password")
+            dialog.submit.click()
+            self.assertTrue(dialog.isVisible())
+            self.assertFalse(dialog.password.text())
+            self.assertTrue(dialog.feedback.text())
+            dialog.password.setText("original password")
+            dialog.submit.click()
+            self.assertTrue(dialog.result())
+            self.assertFalse(dialog.password.text())
+
+        def change(dialog):
+            target = next(u for u in dialog.data.users if u.key.username == "sam")
+            item = next(w for w in dialog.data.workspaces if w.name == "Second")
+            dialog.service.transfer_workspace(item, target)
+            return 0
+
+        with patch.object(SuperuserDialog, "exec", change):
+            self.modal(action.trigger, unlock)
+        self.assertEqual(window.sidebar.workspace_list.count(), 1)
+        self.assertEqual(self.desktop.active_path, self.home)
+        other, _ = self.library.create("Separate", "owner", "original password")
+        self.modal(lambda: self.desktop.sign_in(other), self.login)
+        self.assertIsNone(self.desktop.window.workspace_menu.superuser_action)
+
+    def test_nonfounder_admin_cannot_replace_superuser_recovery_relay(self):
+        self.modal(lambda: self.desktop.sign_in(self.home), self.login)
+        self.desktop.window.repository.save_account("second", "admin", "second secret")
+        self.modal(lambda: self.desktop.sign_in(self.home),
+                   lambda dialog: self.login(dialog, "second secret", "second"))
+        self.assertIsNone(self.desktop.window.workspace_menu.superuser_action)
+
+        def settings(dialog):
+            pane = dialog.findChild(NotificationSettingsPane)
+            pane.host.setText("mail.example.test")
+            pane.sender.setText("owner@example.test")
+            pane.save_button.click()
+            self.assertIn("superuser", pane.message.text().lower())
+
+        self.modal(self.desktop.window.open_settings, settings)
+        self.assertFalse(self.desktop.window.notifications.settings().host)
+
+    def test_transfer_of_active_personal_workspace_returns_superuser_to_original(self):
+        from flowpilot_desktop.administration.dialog import SuperuserDialog
+
+        self.modal(lambda: self.desktop.sign_in(self.home), self.login)
+        window = self.desktop.window
+        window.repository.save_account("sam", "viewer", "another password")
+        path, _ = self.library.create_for("Current", self.home, window.repository.account)
+        self.desktop.make_active(path)
+
+        def transfer(dialog):
+            workspace = next(w for w in dialog.data.workspaces if w.name == "Current")
+            new = next(u for u in dialog.data.users if u.key.username == "sam")
+            dialog.service.transfer_workspace(workspace, new)
+            return 0
+
+        def unlock(dialog):
+            dialog.password.setText("original password")
+            dialog.submit.click()
+
+        with patch.object(SuperuserDialog, "exec", transfer):
+            self.modal(self.desktop.window.workspace_menu.superuser_action.trigger, unlock)
+        self.assertEqual(self.desktop.window.workspace_path, self.home)
+        self.assertEqual(self.desktop.window.sidebar.workspace_list.count(), 1)
+        self.assertEqual(self.library.accounts(path).authenticate("sam", "another password").role, "admin")
+
+    def test_superuser_password_reset_ends_session(self):
+        from flowpilot_desktop.administration.dialog import SuperuserDialog
+
+        self.modal(lambda: self.desktop.sign_in(self.home), self.login)
+
+        def unlock(dialog):
+            dialog.password.setText("original password")
+            dialog.submit.click()
+
+        def reset(dialog):
+            dialog.service.reset_password(next(u for u in dialog.data.users if u.is_superuser), "replacement secret")
+            dialog.sign_in_required = True
+            return 1
+
+        with patch.object(SuperuserDialog, "exec", reset):
+            self.modal(self.desktop.window.workspace_menu.superuser_action.trigger, unlock)
+        self.assertTrue(self.desktop._signing_out)
+        self.assertFalse(self.desktop.window.isVisible())
+        self.library.accounts(self.home).authenticate("owner", "replacement secret")
 
     def test_cancel_bad_password_and_activation_error_preserve_active_workspace(self):
         self.modal(lambda: self.desktop.sign_in(self.home), self.login)

@@ -1,11 +1,13 @@
 """! Deliver password recovery codes through a workspace's SMTP configuration."""
 
 from collections.abc import Callable
+from functools import partial
 from sqlite3 import Error as SqliteError
 from uuid import uuid4
 
 from ..collaboration.recovery import CODE_LIFETIME_SECONDS
 from ..core.errors import WorkspaceError
+from .credentials import SmtpCredentials
 from .settings import SmtpSettings
 from .smtp import Notice, send_email
 
@@ -15,19 +17,24 @@ class RecoveryEmail:
 
     @param read_settings Callable returning this workspace's SMTP settings.
     @param transport Optional SMTP delivery adapter.
+    @param credentials Optional host vault shared with the workspace notification service.
     """
 
-    def __init__(self, read_settings: Callable[[], SmtpSettings], *, transport=send_email):
+    def __init__(self, read_settings: Callable[[], SmtpSettings], *, transport=None,
+                 credentials: SmtpCredentials | None = None):
         self._read_settings = read_settings
-        self._transport = transport
+        self._credentials = credentials
+        self._transport = transport or partial(send_email, credentials=credentials)
 
     def _settings(self) -> SmtpSettings:
         message = "Password recovery email is unavailable. Ask a workspace administrator to configure SMTP with TLS or STARTTLS."
         try:
             settings = self._read_settings().validated()
+            available = (settings.credentials_available if self._credentials is None
+                         else not settings.username or bool(self._credentials.password(settings)))
         except (OSError, SqliteError, ValueError) as error:
             raise WorkspaceError(message, code="recovery_mail_unavailable", status=503) from error
-        if not settings.configured or not settings.credentials_available or settings.security == "plain":
+        if not settings.configured or not available or settings.security == "plain":
             raise WorkspaceError(message, code="recovery_mail_unavailable", status=503)
         return settings
 

@@ -10,9 +10,11 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import date
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
+from .credentials import SmtpCredentials
 from .settings import SmtpSettings, mailbox
 from .smtp import Notice, send_email
 
@@ -105,17 +107,19 @@ class NotificationService:
     @param workspace_path Workspace JSON path. Settings and the outbox reside beside it.
     @param read_snapshot Callable returning the latest committed workspace snapshot.
     @param transport Optional delivery adapter taking SMTP settings and a notice.
+    @param vault Optional local credential adapter for the host's SMTP password.
     @param clock UTC epoch clock used for retry and claim times.
     @param today Host calendar date used to evaluate delivery deadlines.
     @param interval_seconds Background scan interval when no changes wake the worker.
     """
 
     def __init__(self, workspace_path: str | Path, read_snapshot: Callable[[], dict], *,
-                 transport=send_email, clock=time.time, today=date.today, interval_seconds=60):
+                 transport=None, vault=None, clock=time.time, today=date.today, interval_seconds=60):
         workspace_path = Path(workspace_path).resolve()
         self.path = workspace_path.with_name(f"{workspace_path.name}.notifications.sqlite3")
         self._read_snapshot = read_snapshot
-        self._transport = transport
+        self.credentials = SmtpCredentials(workspace_path, vault=vault)
+        self._transport = transport or partial(send_email, credentials=self.credentials)
         self._clock = clock
         self._today = today
         self._interval_seconds = interval_seconds
@@ -152,9 +156,10 @@ class NotificationService:
         except TypeError as error:
             raise ValueError("The saved notification configuration has an invalid format.") from error
 
-    def save_settings(self, settings: SmtpSettings) -> None:
-        """! Save the host settings and wake the scheduler for reevaluation."""
-        document = json.dumps(asdict(settings.validated()))
+    def save_settings(self, settings: SmtpSettings, *, password="", forget_password=False) -> None:
+        """! Save nonsecret settings in SQLite and a separate optional relay login in the vault."""
+        settings = settings.validated()
+        document = json.dumps(asdict(settings))
         with self._connect() as connection:
             connection.execute(
                 "INSERT INTO settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
@@ -162,6 +167,9 @@ class NotificationService:
             )
             # Make a changed relay or recipient take effect on the next attempt.
             connection.execute("UPDATE outbox SET next_attempt = 0 WHERE sent_at IS NULL")
+            # Hold the workspace write lock during vault changes. Roll both back on failure.
+            with self.credentials.updating(settings, password, forget_password):
+                connection.commit()
         self.wake()
 
     def status(self) -> DeliveryStatus:
@@ -216,7 +224,7 @@ class NotificationService:
         """! Refresh the queue from committed items and process a bounded delivery batch."""
         snapshot = self._read_snapshot()
         settings = self._refresh_queue(snapshot)
-        if not settings.configured or not settings.credentials_available:
+        if not settings.configured or (settings.username and not self.credentials.password(settings)):
             return
         for _ in range(_MAX_BATCH):
             if stop is not None and stop.is_set():

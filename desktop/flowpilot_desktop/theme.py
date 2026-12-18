@@ -46,6 +46,27 @@ QFrame#topbar QToolButton:pressed { background: palette(highlight); border-color
 QFrame#workspaceIdentity { background: #213a4b; border: 1px solid #345164; border-radius: 8px; }
 QFrame#sidebar QLabel { color: #f0f6fb; }
 QFrame#sidebar QLabel[role="caption"] { color: #a7bfcd; }
+QToolButton#sidebarCreateWorkspace {
+    background: #213a4b; color: #cbf4ea; border: 1px solid #406570;
+    padding: 0; border-radius: 6px; font-size: 17px;
+}
+QToolButton#sidebarCreateWorkspace:hover { background: #2b4f59; }
+QToolButton#sidebarCreateWorkspace:focus { border-color: #86d6c9; }
+QListWidget#workspaceList {
+    background: transparent; color: #dcebf3; border: 0;
+    selection-background-color: #284c55; selection-color: #d6fff6;
+}
+QListWidget#workspaceList::item { border: 1px solid transparent; border-radius: 7px; padding: 0 6px; }
+QListWidget#workspaceList::item:hover { background: #284557; }
+QListWidget#workspaceList::item:selected { background: #284c55; color: #d6fff6; border-color: #406570; }
+QListWidget#workspaceList::item:focus { border-color: #86d6c9; }
+QListWidget#workspaceList QScrollBar:vertical { background: transparent; width: 8px; }
+QListWidget#workspaceList QScrollBar::handle:vertical { background: #527287; border-radius: 3px; min-height: 22px; }
+QListWidget#workspaceList QScrollBar::handle:vertical:hover { background: #88aabd; }
+QListWidget#workspaceList QScrollBar::add-line:vertical,
+QListWidget#workspaceList QScrollBar::sub-line:vertical { height: 0; }
+QListWidget#workspaceList QScrollBar::add-page:vertical,
+QListWidget#workspaceList QScrollBar::sub-page:vertical { background: transparent; }
 QLabel#connectionBadge { color: palette(link); background: palette(highlight); padding: 4px 9px; border-radius: 6px; }
 QLabel[role="brand"] { font-size: 21px; font-weight: 750; }
 QLabel[role="title"] { font-size: 32px; font-weight: 750; }
@@ -158,11 +179,15 @@ def _apply_colors(application: QApplication, dark: bool) -> None:
     disabled = "#8995af" if dark else "#707b91"
     for role in (_ROLE.Text, _ROLE.ButtonText, _ROLE.WindowText):
         palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(disabled))
-    application.setPalette(palette)
-    application.setStyleSheet(_STYLE.substitute(
+    if application.palette() != palette:
+        application.setPalette(palette)
+    stylesheet = _STYLE.substitute(
         muted=_COLORS[_ROLE.PlaceholderText][dark],
         disabled=disabled,
         error="#ffaaa5" if dark else "#9e251d",
         accent=_COLORS[_ROLE.Accent][dark],
         primary_hover="#a5e4da" if dark else "#075f5b",
-    ))
+    )
+    # Reapplying the same stylesheet repolishes every widget during a workspace switch.
+    if application.styleSheet() != stylesheet:
+        application.setStyleSheet(stylesheet)

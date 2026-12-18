@@ -276,3 +276,26 @@ class ProfileSettingsTest(unittest.TestCase):
 
         self.open_settings(window.avatar_button, change)
         self.assertEqual(self.vault.load(self.local.scope), ("another", "different password"))
+
+    def test_password_rotated_from_child_refreshes_only_existing_linked_sign_ins(self):
+        self.local.repository.read()
+        path, account = self.desktop.library.create_for("Private", self.home, self.owner)
+        other, _ = self.desktop.library.create("Other", "owner", "different password")
+        self.vault.save(self.local.scope, "owner", "original password")
+        independent = self.desktop._services(other)
+        self.vault.save(independent.scope, "owner", "different password")
+        local = self.desktop._services(path)
+        with patch.object(NotificationService, "start"):
+            self.desktop._activate(local.session(account), local)
+
+        def change(dialog):
+            dialog.change_password.click()
+            dialog.current.setText("original password")
+            dialog.password.setText("changed password")
+            dialog.confirm.setText("changed password")
+            self.submit(dialog)
+
+        self.open_settings(self.desktop.window.profile_button, change)
+        self.assertEqual(self.vault.load(self.local.scope), ("owner", "changed password"))
+        self.assertIsNone(self.vault.load(local.scope))
+        self.assertEqual(self.vault.load(independent.scope), ("owner", "different password"))

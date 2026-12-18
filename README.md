@@ -8,6 +8,24 @@ On 64-bit Windows, open **FlowPilot-Setup.msi** to install FlowPilot for your Wi
 
 On a new computer, create the first local administrator at sign-in. The packaged app stores workspaces under `%LOCALAPPDATA%\FlowPilot\data` so upgrades and uninstall leave your work in place. Use **File → Import workspace…** to bring over an existing workspace. When using a different local library, a shortcut can start `FlowPilot.exe --library "D:\Example\desktop-workspace.json"` and restore its last active selection. The home file must already exist.
 
+### Windows app updates
+
+The packaged Windows app checks for a newer published build in the background when the first workspace opens. **Update now** downloads the executable, verifies its publisher signature and SHA-256, closes the app normally, then restarts with the same library. **Later** keeps the current version until you check again or reopen FlowPilot. Use **Help → Check for updates…** for a manual check and **Help → About FlowPilot** for the running version. If the first restart fails immediately, the helper attempts to restore the previous executable. Windows Installer may still show the version originally installed by MSI.
+
+The update feed is the public `desktop-updates` branch. Ordinary source commits do not trigger installs. Only a newer signed manifest with a matching executable at its specified Git commit can trigger an update. The in-app signature is separate from Windows Authenticode. Earlier builds need a one-time installation of an update-enabled build.
+
+### Sync a project between computers
+
+1. Sign in locally as an administrator and open **Edit → Project sync…**. Use a dedicated **private** GitHub repository in `owner/repository` format. Choose a unique workspace key such as `design-team`. The package is stored at `workspaces/design-team.flowpilot` on the repository's default branch.
+2. Use the current Windows user's GitHub sign-in through Git Credential Manager, or enter a fine-grained token with Contents read and write access to this repository. The optional token is saved in Windows Credential Manager. Select **Save and sync**.
+3. On another computer, open an empty local workspace and enter the same repository and key. FlowPilot downloads the existing project and attachments. Each computer keeps its own accounts, saved passwords, mail settings, display preferences and sync configuration. A LAN client continues to use its host.
+
+FlowPilot compares the active workspace on open, every minute by default, and when switching or closing. You can choose 10 seconds instead or use **Edit → Sync now**. The bottom status bar reports progress. Clicking the status opens the sync settings. Closing the window queues a final comparison behind any current upload. Keep the computer running until the process finishes. If you are offline, unsent changes stay on disk for the next check.
+
+When one copy changes, the other receives the complete workspace. If both copies change independently, an administrator can review the conflict and choose **Use local version** or **Use remote version**. There is no automatic merge. Cancel to leave both copies intact. Before applying a download FlowPilot retains the earlier JSON and attachment tree under `<workspace file>.sync-backups`. Backups are retained until removed. A remote deletion also requires a decision.
+
+Each package can be up to 100 MiB. All readers of the data repository can access the project and its Git history, including older attachments. Keep that repository private. Disabling sync stops future transfers and leaves existing history intact.
+
 ### Run from source or build a Windows package
 
 With Python 3.11–3.14 installed, run this command from the project folder in PowerShell.
@@ -22,17 +40,41 @@ On first launch, FlowPilot copies `data/workspace.json` into `data/desktop-works
 
 To build the standalone EXE and the MSI from source, use 64-bit Python 3.11–3.14 and .NET SDK 9 or newer on Windows x64. Run `.\Build-Desktop.ps1` from the repository root. The script installs its build tools locally, uses the version in `package.json` by default, and writes both files to `desktop\dist\`. It bundles the empty workspace template and the FlowPilot logo. Keep your working data and exports separate from the source files.
 
+If your existing shortcuts open a custom library, build with `.\Build-Desktop.ps1 -UpgradeLibrary .\data\desktop-workspace.json`, substituting your actual home file. Close FlowPilot normally when ready to update and run **FlowPilot-Update-This-PC.msi**. Its desktop and Start menu shortcuts include the absolute path of that library. The library's contents stay on the computer. Use **FlowPilot-Setup.msi** for other computers.
+
+To publish an app update, increase the version in `package.json` and the lockfile, run the tests and build with the default version. The publisher reads the Ed25519 signing key from the publisher's Windows Credential Manager and verifies it against the public key in `updater/release.py`. Keep a secure backup of this key. A replacement key will need a migration through an already trusted version. The first command below runs an offline signing check. The second publishes the executable and manifest to the update branch and verifies its new head.
+
+```powershell
+.\desktop\.venv\Scripts\python.exe desktop\windows\publish_update.py --exe desktop\dist\FlowPilot.exe
+.\desktop\.venv\Scripts\python.exe desktop\windows\publish_update.py --exe desktop\dist\FlowPilot.exe --publish
+```
+
 ### Create and switch local workspaces
 
-1. In the desktop app, choose **File → Create workspace…**. Enter a workspace name and set up its administrator. You can keep the suggested username and add a recovery email.
-2. Select **Create and make active**. The empty workspace opens immediately. It has its own accounts, projects, attachments, preferences and notification settings.
-3. Click **Switch workspace** at the bottom left or choose **File → Switch workspace…**. When the sidebar is hidden, the button sits beside **Command console**. Select a workspace under **This computer** and sign in, or choose **Join LAN workspace**. Canceling keeps your current session open.
+1. Sign in under **This computer**. Click **+** beside **Workspaces** on the left or choose **File → Create workspace…**.
+2. Enter just the name and click **Create workspace**. The empty workspace opens and appears in the sidebar with a check beside its name. It starts with your current theme.
+3. Click any name in **Workspaces** to switch immediately. You can also use the arrow keys and Enter. **File → Make active** and the **Switch workspace** picker also recognize workspaces linked to your current account.
 
-**File → Make active** lists the local workspaces and marks the current one with a check. Choose a name to open sign-in with that workspace selected. **File → Sign out** ends the session immediately and returns to the sign-in screen.
+Your username, password, recovery email and profile follow you across these workspaces. You administer the ones you create. Your permissions in the original workspace stay the same. Each workspace keeps separate collaborators, projects, attachments, display preferences and notification settings.
 
-The next normal launch preselects the last active local workspace. You can change it in the **Workspace** list under **This computer** before signing in. An explicit `-Workspace` launch starts at the requested file and has its own list of workspaces.
+Use **Switch workspace** at the bottom left or **File → Switch workspace…** for an independent workspace or a LAN connection. These still require their own sign-in even if the username matches. Imports create independent copies.
 
-The original file stays in place. New workspaces live in separate folders under `<original-file>.workspaces/` beside it. Use **Support → Workspace information** to see the exact path. Back up this directory with the original workspace. Switching while sharing on LAN asks for confirmation before disconnecting clients.
+On Windows, select **Remember sign-in and open automatically** when you sign in. Close FlowPilot with **×** or **File → Exit**. The next launch validates the saved credentials and opens your last workspace directly. A linked workspace can use the original sign-in without another saved copy of your password. An explicit `-Workspace` launch starts at the requested file.
+
+**File → Sign out** returns to the login screen and disables automatic sign-in. Closing that screen leaves you signed out. To turn automatic opening back on, select the checkbox the next time you sign in.
+
+The original file stays in place. New workspaces live in separate folders under `<original-file>.workspaces/` beside it. Use **Support → Workspace information** to see the exact path. Back up the library together, including the original accounts file and the entire workspaces directory. Switching while sharing on LAN asks for confirmation before disconnecting clients.
+
+### Manage users and move work as superuser
+
+Sign in locally as the first administrator of the original library and open **Edit → Superuser…**. Confirm your current FlowPilot password to open the window. This works from the original workspace and your linked workspaces. In older libraries, FlowPilot identifies the first remaining local administrator in the original account file. Other workspace administrators and LAN clients do not have library-wide access.
+
+- **Users** lists each sign-in once, with its original workspace. Check that column when usernames repeat. Add a user or edit their display name, recovery email and role. Usernames stay fixed. **Reset password** sets a replacement password, expires active sessions and invalidates pending codes. Resetting your own password returns you to sign-in.
+- **Workspaces** lets you transfer ownership to another user. The new owner gets administrator access and sees the workspace in their sidebar. The previous linked owner loses access. Existing local accounts keep their roles. If another account already uses the recipient's name there, the confirmation shows their new direct sign-in name. They can also switch from their original workspace as usual. Transferring the original workspace leaves library administration with the superuser.
+- **Projects** lets you move a project and all its descendants into a workspace the recipient owns, or create one for them. The destination team can see the moved items, comments, attachments and referenced assignees. Internal scheduling links travel with the project. Resolve dependencies on items outside the project first. Conflicting work item keys are reassigned. The project opens at the destination root. Each workspace retains its own activity history.
+- **Delete user** requires confirmation. Transfer all their workspaces first. Deleting their login preserves projects, assignee records and activity. The superuser cannot delete their own account or change its role.
+
+Use **Refresh** if someone has edited a selected record. Project moves save the destination before removing items from the source. If the computer loses power midway, check both workspaces for a complete copy before retrying.
 
 ### Work in the desktop app
 
@@ -42,6 +84,7 @@ The original file stays in place. New workspaces live in separate folders under 
 - In **Projects**, right-click any row and choose **Add child item** to create work directly under it.
 - In **Projects** and **List**, right-click a row and choose **Move Up** or **Move Down** to reorder it among its visible siblings.
 - Double-click a work item to open its details, children, and comments. Choose **Add child Item** to create work directly under that item. Choose **Move item** to search for any valid parent or place the item at the workspace root. Use the position control to reorder siblings.
+- In **Comments**, choose **Text**, **Checklist**, **Bullets** or **Numbered** for the current line or selected lines. Press Enter to continue a list and Enter again on an empty item to return to text. Click a draft checkbox or use `Ctrl+Space`. Use **Post comment** or `Ctrl+Enter` to send up to 4,000 characters, including list markers. Editors and administrators can tick posted items. Viewers can read their current state. Exports keep readable plain-text lists.
 - In **List**, drop at a row’s top edge to insert before it. Drag a card to another **Board** column to change its status. Use **Activity** to see changes.
 - Open **Edit → Workspace settings** to configure people and workflow statuses. In **Assignees**, add or edit a person to set their optional **EMP Code**, **Mobile No.**, and **Email ID**. Press `Ctrl+K` to search and `Ctrl+R` to reload the active workspace. Use **Theme** to choose **System**, **Light**, or **Dark**. System follows Windows appearance.
 - Use the sidebar toggle in the top bar to collapse or restore navigation. The workspace remembers the choice.
@@ -68,14 +111,16 @@ Click the **gear** beside **Switch workspace** at the bottom left or the **profi
 
 ### Remember sign-in and reset a password
 
-- Select **Remember sign-in** when signing in on Windows. FlowPilot fills the saved username and password for this local workspace or after you enter the matching LAN host fingerprint. Clear the checkbox to remove the saved sign-in from Windows Credential Manager.
-- Set a **Recovery email** when creating the first administrator or in **Workspace settings → Collaboration** when adding or editing an account. Use the email address assigned to that account when requesting a reset.
-- Configure the workspace's SMTP relay under **Workspace settings → Notifications** with TLS or STARTTLS. On a LAN workspace, configure SMTP and keep sharing active on the host. Password recovery works independently of overdue and issue email rules.
+- Remembered credentials are held in Windows Credential Manager. An existing saved login can be used after upgrading. Without a saved login, or if the credentials or workspace access have changed, FlowPilot asks you to sign in. A remembered LAN connection must reach the same host and verify its saved TLS fingerprint. It never switches automatically to a different host or user.
+- In **Profile settings**, save your own **Recovery email** with your current password. This is where your reset code goes.
+- As administrator on the host, open **Workspace settings → Email & notifications**. Only the superuser can change the original library's email settings, which deliver superuser reset codes. Enter the sender email, SMTP host, encryption and port from your mail provider. Choose STARTTLS or TLS for recovery. If the provider requires authentication, enter the SMTP username and password or app password. Click **Save email settings**. Notification rules can stay off.
+- Windows Credential Manager stores the SMTP password separately for each workspace and relay. It stays out of exports. Leave the password blank to keep a saved credential for the same settings, or check **Remove saved password when saving** to clear it. The host can also supply `FLOWPILOT_SMTP_PASSWORD` as a fallback.
+- In a linked workspace, **Configure my recovery email service…** opens the original workspace's mail settings for an authorized administrator. Otherwise ask the original administrator to set up email. The linked workspace's own settings handle its local accounts and notifications. For LAN recovery, keep sharing active on the host.
 - Select **Forgot password?** on the applicable sign-in tab, enter your username and recovery email, and request a code. Enter the emailed code and choose a new password within 10 minutes. Then sign in with the new password. Active sessions for that account expire when the password changes.
 
 ### Send reminders and issue email
 
-On the workspace host, open **Workspace settings → Notifications** to configure the SMTP relay, sender, and recipient settings. Set `FLOWPILOT_SMTP_PASSWORD` in the host application's environment if the relay requires authentication. A LAN mail relay works without internet access.
+On the workspace host, open **Workspace settings → Email & notifications** to configure the SMTP relay, sender, and recipient settings. A LAN mail relay works without internet access.
 
 When enabled, reminders go to the assignee's email or the fallback address after the item's due date passes in the host's local calendar. **Send issues automatically** sends alerts to the configured issue address when an open item is marked as an issue or enters the configured issue status. The application queues delivery, retries temporary failures, and keeps reminder history across restarts.
 

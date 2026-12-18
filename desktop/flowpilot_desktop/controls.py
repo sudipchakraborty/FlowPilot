@@ -6,10 +6,11 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
-    QPushButton, QVBoxLayout, QWidget,
+    QPushButton, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .selectors import due_soon
+from .workspace_list import WorkspaceList
 
 
 def text_label(text="", role=None):
@@ -85,16 +86,41 @@ class WorkspaceSidebar(QFrame):
         column.addLayout(brand)
         column.addSpacing(10)
 
-        identity = QFrame()
-        identity.setObjectName("workspaceIdentity")
-        identity_layout = QVBoxLayout(identity)
+        self._identity = QFrame()
+        self._identity.setObjectName("workspaceIdentity")
+        identity_layout = QVBoxLayout(self._identity)
         identity_layout.setContentsMargins(11, 8, 9, 8)
         identity_layout.setSpacing(2)
         identity_layout.addWidget(text_label("Workspace", "caption"))
         self.workspace_name = text_label(role="strong")
         self.workspace_name.setWordWrap(True)
         identity_layout.addWidget(self.workspace_name)
-        column.addWidget(identity)
+        column.addWidget(self._identity)
+
+        self._workspaces = QWidget()
+        section = QVBoxLayout(self._workspaces)
+        section.setContentsMargins(0, 0, 0, 0)
+        section.setSpacing(4)
+        header = QHBoxLayout()
+        header.setContentsMargins(9, 0, 2, 0)
+        header.addWidget(text_label("Workspaces", "caption"))
+        header.addStretch()
+        self._create_workspace = None
+        self.create_workspace_button = QToolButton()
+        self.create_workspace_button.setEnabled(False)
+        self.create_workspace_button.setObjectName("sidebarCreateWorkspace")
+        self.create_workspace_button.setText("+")
+        self.create_workspace_button.setFixedSize(26, 26)
+        self.create_workspace_button.setAccessibleName("Create workspace")
+        self.create_workspace_button.setToolTip("Create workspace")
+        self.create_workspace_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.create_workspace_button.clicked.connect(lambda: self._create_workspace())
+        header.addWidget(self.create_workspace_button)
+        section.addLayout(header)
+        self.workspace_list = WorkspaceList()
+        section.addWidget(self.workspace_list)
+        self._workspaces.hide()
+        column.addWidget(self._workspaces)
         column.addSpacing(9)
 
         self.home = self._nav_button("All work", self.home_requested, checkable=True)
@@ -115,9 +141,26 @@ class WorkspaceSidebar(QFrame):
         control.clicked.connect(signal)
         return control
 
+    def set_workspaces(self, choices, make_active, create_workspace):
+        """! Bind a host-provided library or fall back to the single workspace label.
+
+        @param choices Authorized (path, display name, is current) entries in display order.
+        @param make_active Switch request callback accepting a path, or None for a single workspace.
+        @param create_workspace Optional command for the plus button.
+        """
+        enabled = bool(choices) and make_active is not None
+        self.workspace_list.set_choices(choices if enabled else [], make_active)
+        self._create_workspace = create_workspace
+        can_create = enabled and create_workspace is not None
+        self.create_workspace_button.setEnabled(can_create)
+        self.create_workspace_button.setVisible(can_create)
+        self._identity.setVisible(not enabled)
+        self._workspaces.setVisible(enabled)
+
     def refresh(self, workspace_name, active_page):
         """! Update the workspace label and select the active navigation entry."""
         self.workspace_name.setText(workspace_name)
+        self.workspace_list.rename_active(workspace_name)
         self.home.setChecked(active_page == "home")
         self.activity.setChecked(active_page == "activity")
         self.projects.setChecked(active_page == "projects")

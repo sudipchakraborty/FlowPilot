@@ -3,7 +3,7 @@
 import os
 import unittest
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
 
@@ -18,6 +18,22 @@ class ThemeTests(unittest.TestCase):
 
     def tearDown(self):
         apply_theme(self.application)
+
+    def test_reapplying_same_theme_preserves_existing_widget_styles(self):
+        changes = []
+
+        class Editor(QLineEdit):
+            def changeEvent(self, event):
+                if event.type() == QEvent.Type.StyleChange:
+                    changes.append(event.type())
+                super().changeEvent(event)
+
+        apply_theme(self.application, "dark")
+        editor = Editor()
+        editor.ensurePolished()
+        changes.clear()
+        apply_theme(self.application, "dark")
+        self.assertEqual(changes, [])
 
     def test_switching_restyles_existing_editors_and_menus(self):
         editor = QLineEdit("Keep this text")

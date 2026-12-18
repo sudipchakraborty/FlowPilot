@@ -61,6 +61,7 @@ def main(argv=None):
             protected_dirs.add(data_file.parent)
         desktop = DesktopWorkspaces(
             library, seed_file, icon=icon, remember=RememberedSignIn("FlowPilot"),
+            launch_arguments=["--workspace" if args.workspace else "--library", str(library.home)],
             restore=args.workspace is None and args.import_from is None,
             protected_paths=tuple(folder / name for folder in protected_dirs for name in (
                 "seed.json", "workspace.json", "desktop-workspace.json", "desktop-workspace.json.lock",

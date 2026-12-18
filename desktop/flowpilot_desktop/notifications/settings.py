@@ -14,7 +14,7 @@ SMTP_SECURITY_CHOICES = ("starttls", "tls", "plain")
 class SmtpSettings:
     """! Settings for an optional SMTP relay and the two notification rules.
 
-    SMTP passwords are obtained from the host process environment at send time.
+    The local credential vault or host process environment supplies passwords at send time.
     """
 
     host: str = ""
@@ -36,7 +36,7 @@ class SmtpSettings:
 
     @property
     def credentials_available(self) -> bool:
-        """! Whether this process has the password for a configured SMTP username."""
+        """! Whether this process can send without a workspace vault entry."""
         return not self.username or bool(os.environ.get(SMTP_PASSWORD_ENV))
 
     def validated(self) -> "SmtpSettings":

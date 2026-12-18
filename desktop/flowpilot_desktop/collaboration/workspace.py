@@ -91,6 +91,10 @@ class LocalWorkspace:
         """! List the workspace's named accounts for an administrator."""
         return self._accounts.list_accounts(self._actor)
 
+    def authorize_mail_settings(self):
+        """! Recheck the identity allowed to edit this account store's mail route."""
+        self._accounts.authorize_mail_settings(self._actor)
+
     def save_account(self, username: str, role: str, password: str | None = None, *, email: str | None = None):
         """! Add or edit a workspace account for an administrator."""
         return self._accounts.save_account(self._actor, username, role, password, email=email)

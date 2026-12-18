@@ -65,6 +65,21 @@ class CollaborationTests(unittest.TestCase):
         deleted = editor.apply_action({"type": "deleteItem", "id": item["id"], "confirmation": item["key"]}, current["revision"])
         self.assertEqual(deleted["items"], [])
 
+    def test_editor_can_tick_a_saved_checklist_over_lan_and_viewer_cannot(self):
+        service = self._start()
+        editor, viewer = [self._connect(service, user) for user in ("editor", "viewer")]
+        item = editor.apply_action({"type": "createItem", "item": {"title": "Test", "kind": "task"}}, 0)["items"][0]
+        posted = editor.apply_action({"type": "addComment", "id": item["id"], "body": "- [ ] Review"}, 1)
+        action = {"type": "setCommentCheck", "id": item["id"], "line": 0, "checked": True,
+                  "commentId": posted["items"][0]["comments"][0]["id"]}
+        with self.assertRaisesRegex(WorkspaceError, "permission"):
+            viewer.apply_action(action, 2)
+        with self.assertRaises(RevisionConflict):
+            editor.apply_action(action, 1)
+        saved = editor.apply_action(action, 2)
+        self.assertEqual(saved["activity"][0]["actor"], "editor")
+        self.assertEqual(viewer.read()["items"][0]["comments"][0]["body"], "- [x] Review")
+
     def test_pin_mismatch_is_rejected_and_account_change_revokes_old_session(self):
         service = self._start()
         with self.assertRaisesRegex(WorkspaceError, "fingerprint"):

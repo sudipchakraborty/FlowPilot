@@ -18,9 +18,29 @@ class CreateWorkspaceDialogTest(unittest.TestCase):
 
     def setUp(self):
         self.create = Mock()
-        self.dialog = CreateWorkspaceDialog(self.create, username="owner")
+        self.dialog = CreateWorkspaceDialog(self.create, username="owner", import_name="Imported")
         self.addCleanup(self.dialog.close)
         self.dialog.show()
+
+    def test_new_workspace_needs_only_a_name_and_enter(self):
+        dialog = CreateWorkspaceDialog(self.create, username="owner")
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.assertEqual(dialog.findChildren(QLineEdit), [dialog.name])
+        dialog.submit.click()
+        self.assertTrue(dialog.isVisible())
+        self.assertIn("workspace name", dialog.feedback.text())
+        self.create.side_effect = WorkspaceError("Duplicate name")
+        dialog.name.setText("Existing")
+        dialog.submit.click()
+        self.assertEqual(dialog.feedback.text(), "Duplicate name")
+        self.assertTrue(dialog.isVisible())
+        self.create.side_effect = None
+        self.create.return_value = ("path", "account")
+        dialog.name.setText("  New projects  ")
+        QTest.keyClick(dialog.name, Qt.Key.Key_Return)
+        self.assertEqual(dialog.created, ("path", "account"))
+        self.create.assert_called_with("New projects")
 
     def test_enter_creates_once_with_trimmed_details_and_original_password(self):
         dialog = self.dialog

@@ -72,15 +72,17 @@ class PasswordRecovery:
     @param send_code Callback receiving the registered mailbox and one-time code.
     @param require_delivery Optional delivery configuration check independent of the account lookup.
     @param clock Callable returning wall-clock seconds, injectable for tests.
+    @param identity Restrict a linked recovery route to the original account, even after username reuse.
     """
 
     def __init__(self, accounts: "AccountStore", send_code: Callable[[str, str], None], *,
                  require_delivery: Callable[[], None] | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, identity: str | None = None):
         self._accounts = accounts
         self._send_code = send_code
         self._require_delivery = require_delivery
         self._clock = clock
+        self._identity = identity
 
     def ensure_available(self) -> None:
         """! Check whether the workspace has a configured email delivery service."""
@@ -94,7 +96,7 @@ class PasswordRecovery:
         so mailbox delivery timing cannot reveal whether an account matched.
         """
         self.ensure_available()
-        delivery = self._accounts._issue_recovery_code(username, email, int(self._clock()))
+        delivery = self._accounts._issue_recovery_code(username, email, int(self._clock()), self._identity)
         if delivery is not None:
             try:
                 self._send_code(*delivery)
@@ -103,4 +105,45 @@ class PasswordRecovery:
 
     def reset(self, username: str, email: str, code: str, password: str) -> None:
         """! Change the password and revoke existing sessions after verifying the code."""
-        self._accounts._recover_password(username, email, code, password, int(self._clock()))
+        self._accounts._recover_password(username, email, code, password, int(self._clock()), self._identity)
+
+
+class LinkedRecovery:
+    """! Keep an owner's reset codes on the original relay, separate from member accounts.
+
+    @param username Owner's sign-in name in this workspace, possibly an alias.
+    @param owner Recovery bound to this owner's original identity and SMTP service.
+    @param members Recovery for accounts managed inside the active workspace.
+    @param original_username Owner's login in the original workspace.
+    @param validate_owner Optional check that the saved route still names this workspace's owner.
+    """
+
+    def __init__(self, username, owner: PasswordRecovery, members: PasswordRecovery, *,
+                 original_username=None, validate_owner=None):
+        self.username, self.owner, self.members = username, owner, members
+        self._original = original_username or username
+        self._validate_owner = validate_owner
+
+    def ensure_available(self):
+        """! A LAN availability check must not reveal which username is linked."""
+        try:
+            self.members.ensure_available()
+        except WorkspaceError:
+            self.owner.ensure_available()
+
+    def _route(self, username):
+        if isinstance(username, str) and username.strip().lower() == self.username:
+            if self._validate_owner:
+                self._validate_owner()
+            return self.owner, self._original
+        return self.members, username
+
+    def request(self, username, email):
+        """! Only the credential authority may send a code."""
+        service, login = self._route(username)
+        service.request(login, email)
+
+    def reset(self, username, email, code, password):
+        """! Commit the change in the store that issued the code."""
+        service, login = self._route(username)
+        service.reset(login, email, code, password)

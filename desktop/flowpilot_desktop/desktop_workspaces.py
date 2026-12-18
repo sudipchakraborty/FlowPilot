@@ -2,23 +2,30 @@
 
 import os
 from contextlib import ExitStack
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QDialog, QMessageBox
 
+from .administration.dialog import SuperuserDialog
+from .administration.service import SuperuserService
+from .administration.unlock import UnlockDialog
 from .app import WorkspaceWindow
-from .attachments.store import AttachmentStore, attachment_root
+from .attachments.store import attachment_root
 from .collaboration.accounts import AccountStore
-from .collaboration.recovery import PasswordRecovery
+from .collaboration.recovery import LinkedRecovery, PasswordRecovery
 from .collaboration.service import LanWorkspaceHost
 from .collaboration.workspace import LocalWorkspace
 from .connections import CollaborationPane, SignInDialog
 from .core import JsonWorkspaceRepository, WorkspaceError
 from .create_workspace_dialog import CreateWorkspaceDialog
+from .git_sync.controller import SyncController
+from .git_sync.snapshot import LocalAttachments
 from .notifications import NotificationService
 from .notifications.recovery import RecoveryEmail
+from .startup_session import StartupSession, local_scope
 from .workspace_library import WorkspaceLibrary, account_file
 
 
@@ -26,22 +33,61 @@ def _settings_key(location):
     return sha256(location.encode("utf-8")).hexdigest()
 
 
+def _recovery(accounts, notifications, identity=None):
+    email = RecoveryEmail(notifications.settings, credentials=notifications.credentials)
+    return PasswordRecovery(accounts, email.send_code, require_delivery=email.require_available, identity=identity)
+
+
 class LocalServices:
     """! Keep all file-backed services and the credential scope tied to one path.
 
     @param path Local workspace JSON file.
     @param initial_source Optional source for the launcher's first-time import.
+    @param library Optional library for resolving an owner's original sign-in.
     """
 
-    def __init__(self, path: Path, initial_source=None):
+    def __init__(self, path: Path, initial_source=None, *, library=None):
         self.key = os.path.normcase(str(path))
-        self.scope = f"local:{self.key}"
+        self.scope = local_scope(path)
         self.repository = JsonWorkspaceRepository(path, initial_source)
-        self.accounts = AccountStore(account_file(path))
-        self.attachments = AttachmentStore(attachment_root(path), self.repository.read)
+        self.accounts = library.accounts(path) if library else AccountStore(account_file(path))
+        self.attachments = LocalAttachments(self.repository)
         self.notifications = NotificationService(path, self.repository.read)
-        email = RecoveryEmail(self.notifications.settings)
-        self.recovery = PasswordRecovery(self.accounts, email.send_code, require_delivery=email.require_available)
+        self.recovery = _recovery(self.accounts, self.notifications)
+        self.owner_login, self.owner = self.accounts.linked_owner() if library else (None, None)
+        if self.owner:
+            try:
+                source = library.source_path(self.owner.workspace)
+            except WorkspaceError:
+                # Independent team accounts can still sign in if the original is offline.
+                self.owner_login = self.owner = None
+                return
+            self._original = JsonWorkspaceRepository(source, None)
+            self._original_accounts = library.accounts(source)
+            self._original_notifications = NotificationService(source, self._original.read)
+            self.recovery = LinkedRecovery(
+                self.owner_login,
+                _recovery(self._original_accounts, self._original_notifications, self.owner.identity),
+                self.recovery, original_username=self.owner.username, validate_owner=self._validate_owner,
+            )
+
+    def _validate_owner(self):
+        """! Invalidate an old mail route after ownership is transferred."""
+        if not self.owner or self.accounts.linked_owner() != (self.owner_login, self.owner):
+            raise WorkspaceError("Workspace ownership changed. Reopen this workspace to use the current settings.")
+
+    def owner_mail_settings(self, workspace):
+        """! Open and save the owner's mail settings only with admin rights in both workspaces."""
+        def authorize():
+            self._validate_owner()
+            actor = workspace.account
+            if (actor.username != self.owner_login or actor.role != "admin"
+                    or self._original_accounts.resolve(replace(actor, username=self.owner.username)).role != "admin"):
+                raise WorkspaceError("Ask an administrator of your original workspace to configure recovery email.")
+            self._original_accounts.authorize_mail_settings(replace(actor, username=self.owner.username))
+
+        authorize()
+        return self._original_notifications, self._original.read(), authorize
 
     def session(self, account):
         """! Bind an authenticated identity to this workspace alone."""
@@ -64,17 +110,21 @@ class DesktopWorkspaces:
     @param remember Optional saved sign-in adapter.
     @param restore Whether to select the last active workspace on startup.
     @param protected_paths Other application files that user exports may not overwrite.
+    @param launch_arguments Relaunch flags for the interactive app. Omit for offline embedding.
     """
 
     def __init__(self, library: WorkspaceLibrary, initial_source: Path, *, settings_factory=QSettings,
-                 remember=None, restore=True, protected_paths=(), icon=None):
+                 remember=None, restore=True, protected_paths=(), icon=None, launch_arguments=None):
         self.library = library
         self.initial_source = initial_source
         self._settings_factory = settings_factory
         self._preferences = settings_factory()
-        self._selection_key = "activeWorkspace/" + _settings_key(os.path.normcase(str(library.home)))
+        library_key = _settings_key(os.path.normcase(str(library.home)))
+        self._selection_key = "activeWorkspace/" + library_key
+        self._startup = StartupSession(library, self._preferences, "startupSession/" + library_key, remember)
         selected = self._preferences.value(self._selection_key, "", type=str) if restore else ""
         self.active_path = library.restore(selected)
+        self._selection_missing = selected != library.identifier(self.active_path)
         self._explicit_launch = not restore
         self._remember = remember
         self._icon = icon
@@ -88,11 +138,40 @@ class DesktopWorkspaces:
         self._host = None
         self._resources = ExitStack()
         self._signing_out = False
+        self._updates = None
+        if launch_arguments is not None:
+            from .updater.ui import UpdateController
+            self._updates = UpdateController(launch_arguments, self._can_leave)
 
     def _services(self, path):
         if path != self.library.home and self.library.restore(self.library.identifier(path)) != path:
             raise WorkspaceError("This workspace is no longer available. Choose another workspace.")
-        return LocalServices(path, self.initial_source if path == self.library.home else None)
+        return LocalServices(path, self.initial_source if path == self.library.home else None, library=self.library)
+
+    def _resume(self, local):
+        """! Revalidate both sides against the same live user. Never infer access by username."""
+        if self.window is None or self.window.workspace_path is None:
+            return None
+        actor = self.window.repository.account
+        login = self.library.login_for(self.window.workspace_path, actor, local.repository.data_path)
+        if login is None:
+            return None
+        return local.session(local.accounts.resolve(replace(actor, username=login)))
+
+    def startup(self):
+        """! Try the last saved sign-in before constructing any login controls."""
+        try:
+            if not self._selection_missing and not self._signing_out:
+                session = self._startup.resume(self.active_path, self._services, explicit=self._explicit_launch)
+                if session is not None:
+                    self._activate(*session)
+                    return True
+        except (OSError, ValueError, WorkspaceError):
+            # An unavailable host, changed account or invalid password requires
+            # interaction. Do not retry a different saved identity automatically.
+            pass
+        self._startup.autofill = False
+        return self.sign_in(self.active_path)
 
     def sign_in(self, path):
         """! Keep any current window active until a new sign-in and read succeed."""
@@ -120,6 +199,8 @@ class DesktopWorkspaces:
                     local_scope=local.scope, local_recovery=local.recovery,
                     local_choices=choices if switching or len(choices) > 1 or unavailable else (),
                     select_local=select, switching=switching,
+                    resume_local=self._resume if switching else None,
+                    autofill=switching or self._startup.autofill,
                 )
                 break
             except (OSError, ValueError, WorkspaceError):
@@ -127,13 +208,14 @@ class DesktopWorkspaces:
                     raise
                 unavailable = True
                 choices.pop(0)
-        if unavailable:
+        if unavailable or (not switching and self._selection_missing):
             dialog.local_feedback.setText("The last workspace is unavailable. Check the selection before signing in.")
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return False
             workspace = dialog.session
-            self._activate(workspace, services[workspace.data_path] if isinstance(workspace, LocalWorkspace) else None)
+            self._activate(workspace, services[workspace.data_path] if isinstance(workspace, LocalWorkspace) else None,
+                           remembered=dialog.remembered)
             return True
         finally:
             dialog.deleteLater()
@@ -154,12 +236,17 @@ class DesktopWorkspaces:
         ) == buttons.Yes
 
     def create_workspace(self):
-        """! Provision a new administrator and open the empty workspace immediately."""
+        """! Name a workspace under this local user and switch to it immediately."""
         if not self._can_leave():
             return
         try:
-            username = self.window.repository.account.username
-            dialog = CreateWorkspaceDialog(self.library.create, self.window, username=username)
+            current = self.window.workspace_path
+            if current is None:
+                raise WorkspaceError("Sign in on this computer to create a personal workspace.")
+            account = self.window.repository.account
+            dialog = CreateWorkspaceDialog(
+                lambda name: self.library.create_for(name, current, account), self.window, username=account.username,
+            )
             try:
                 if dialog.exec() != QDialog.DialogCode.Accepted:
                     return
@@ -167,7 +254,7 @@ class DesktopWorkspaces:
             finally:
                 dialog.deleteLater()
             local = self._services(path)
-            self._activate(local.session(account), local)
+            self._activate(local.session(account), local, initial_theme=self.window.theme)
         except (OSError, ValueError, WorkspaceError) as error:
             QMessageBox.warning(self.window, "Unable to activate workspace", str(error))
 
@@ -188,16 +275,105 @@ class DesktopWorkspaces:
         if not self._can_leave():
             return
         try:
+            if path is not None:
+                local = self._services(path)
+                session = self._resume(local)
+                if session is not None:
+                    self._activate(session, local)
+                    return
             self.sign_in(path if path is not None else self.active_path)
         except (OSError, ValueError, WorkspaceError) as error:
             QMessageBox.warning(self.window, "Unable to activate workspace", str(error))
 
     def _sign_out(self):
         if self._can_leave():
-            self._signing_out = True
-            self.window.close()
+            self._end_session()
 
-    def _activate(self, workspace, local):
+    def _end_session(self):
+        """! A normal window close keeps the opt-in. Explicit logout clears it."""
+        self._startup.sign_out()
+        self._signing_out = True
+        if self._remember is not None and self._remember.available:
+            try:
+                workspace = self.window.repository
+                for scope, login in self._login_scopes(workspace, workspace.account.username):
+                    saved = self._remember.load(scope)
+                    if saved and saved[0].casefold() == login.casefold():
+                        self._remember.forget(scope)
+            except OSError:
+                QMessageBox.warning(self.window, "Sign out",
+                                    "Automatic sign-in is off. Windows could not remove a saved login.")
+            except WorkspaceError:
+                # Revoked accounts, including a superuser who just reset their own
+                # password, can no longer enumerate their linked workspaces.
+                pass
+        self.window.close()
+
+    def _login_scopes(self, workspace, username):
+        """! Enumerate the current login and aliases for this same authenticated user."""
+        if getattr(workspace, "is_remote", False):
+            yield f"lan:{workspace.fingerprint}", username
+            return
+        yield local_scope(workspace.data_path), username
+        actor = workspace.account
+        for path, _, active in self.library.personal_choices(workspace.data_path, actor):
+            if not active:
+                login = self.library.login_for(workspace.data_path, actor, path)
+                if login is not None:
+                    yield local_scope(path), login
+
+    def _forget_login(self, path, username):
+        """! Retire only a saved login for the account that was removed or reset."""
+        if self._remember is not None and self._remember.available:
+            scope = local_scope(path)
+            saved = self._remember.load(scope)
+            if saved and saved[0].casefold() == username.casefold():
+                self._remember.forget(scope)
+
+    def open_superuser(self):
+        """! Reauthenticate locally before opening administration, then refresh affected views."""
+        window = self.window
+        path = window.workspace_path
+        if path is None or window._session_invalid:
+            return
+
+        def unlock(password):
+            return SuperuserService(self.library, path, window.repository.account, password, forget=self._forget_login)
+
+        prompt = UnlockDialog(unlock, window)
+        try:
+            if prompt.exec() != QDialog.DialogCode.Accepted:
+                return
+            service = prompt.service
+        finally:
+            prompt.deleteLater()
+        dialog = SuperuserDialog(service, window)
+        try:
+            dialog.exec()
+            if service.forget_failed:
+                QMessageBox.warning(window, "Remember sign-in",
+                                    "Windows could not remove a saved sign-in. Enter the new credentials next time.")
+            if dialog.sign_in_required:
+                self._end_session()
+                return
+        finally:
+            dialog.deleteLater()
+        try:
+            # A transferred personal workspace can revoke the current grant. Return
+            # to the original account without reopening a revoked workspace.
+            if path != self.library.home and self.library.identifier(path) in service.changed_owners:
+                home = self._services(self.library.home)
+                self._activate(home.session(home.accounts.resolve(service.admin)), home)
+                return
+            actor = window.repository.account
+            window._set_profile(actor)
+            window.sidebar.set_workspaces(self.library.personal_choices(path, actor), self.make_active,
+                                          window.workspace_menu.create_workspace_action.trigger)
+            window.reload()
+        except (OSError, ValueError, WorkspaceError) as error:
+            QMessageBox.warning(window, "Unable to refresh library", str(error))
+
+    def _activate(self, workspace, local, *, initial_theme="system", remembered=None):
         host = local.host() if local else None
         notifications = local.notifications if local else None
 
@@ -205,10 +381,14 @@ class DesktopWorkspaces:
             """! Preserve the user's opt-in without overwriting another account's entry."""
             if self._remember is None or not self._remember.available:
                 return
-            scope = local.scope if local else f"lan:{workspace.fingerprint}"
-            saved = self._remember.load(scope)
-            if saved is not None and saved[0].casefold() == username.casefold():
-                self._remember.save(scope, username, password)
+            try:
+                sign_ins = list(self._login_scopes(workspace, username))
+            except WorkspaceError as error:
+                raise OSError("Could not refresh linked sign-ins.") from error
+            for scope, login in sign_ins:
+                saved = self._remember.load(scope)
+                if saved is not None and saved[0].casefold() == login.casefold():
+                    self._remember.save(scope, login, password)
 
         def connection_label():
             if host is None:
@@ -228,7 +408,17 @@ class DesktopWorkspaces:
                 notifications=notifications, connection_settings=lambda: CollaborationPane(workspace, host),
                 connection_label=connection_label, switch_workspace=self.switch_workspace, sign_out=self._sign_out,
                 workspace_actions=self, sync_ms=950, on_password_changed=update_remembered_password,
+                initial_theme=initial_theme,
+                superuser=self.open_superuser if local and SuperuserService.available(
+                    self.library, workspace.data_path, workspace.account) else None,
+                owner_mail_settings=(lambda: local.owner_mail_settings(workspace))
+                if local and local.owner and workspace.account.username == local.owner_login else None,
             )
+            if local:
+                window.sidebar.set_workspaces(
+                    self.library.personal_choices(workspace.data_path, workspace.account),
+                    self.make_active, window.workspace_menu.create_workspace_action.trigger,
+                )
             window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             previous = self.window
             if previous is not None:
@@ -239,19 +429,28 @@ class DesktopWorkspaces:
             self._resources = resources.pop_all()
             self.window, self._host = window, host
             window.show()
+            if self._updates is not None:
+                if local:
+                    window.project_sync = SyncController(window)
+                    self._resources.callback(window.project_sync.shutdown)
+                self._updates.attach(window, window.workspace_menu.help_menu)
+                self._resources.callback(self._updates.detach)
             if previous is not None:
                 previous.close()
             if local and not (self._explicit_launch and workspace.data_path == self.library.home):
                 self.active_path = workspace.data_path
                 self._preferences.setValue(self._selection_key, self.library.identifier(self.active_path))
-                self._preferences.sync()
-                if self._preferences.status() != QSettings.Status.NoError:
-                    window.statusBar().showMessage("Workspace opened. Could not save the selection for next launch.")
+            self._startup.activated(workspace, remembered)
+            if self._preferences.status() != QSettings.Status.NoError:
+                window.statusBar().showMessage("Workspace opened. Could not save the selection for next launch.")
+            self._selection_missing = False
             self._explicit_launch = False
 
     def run(self, app):
         """! Run the desktop event loop until exit, returning to sign-in after sign-out."""
-        while self.sign_in(self.active_path):
+        if not self.startup():
+            return 0
+        while True:
             self._signing_out = False
             try:
                 result = app.exec()
@@ -260,4 +459,5 @@ class DesktopWorkspaces:
                 self.window = self._host = None
             if not self._signing_out:
                 return result
-        return 0
+            if not self.sign_in(self.active_path):
+                return 0

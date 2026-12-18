@@ -67,6 +67,7 @@ def prepare_assets(root: Path, output: Path, version: str) -> None:
     (output / "seed.json").write_text(json.dumps(template), encoding="utf-8")
     create_icon(root / "public" / "flowpilot.svg", output / "FlowPilot.ico")
     write_version(version, output / "version.txt")
+    (output / "desktop-version.txt").write_text(version, encoding="ascii")
 
 
 if __name__ == "__main__":

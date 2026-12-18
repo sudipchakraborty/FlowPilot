@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .comment_text import MAX_COMMENT_UNITS, set_checkbox
 from .errors import WorkspaceError
 from .schema import (
     KINDS, MAX_SAFE_INTEGER, MEMBER_DETAIL_FIELDS, PRIORITIES, Snapshot,
@@ -224,10 +225,20 @@ def _delete_item(state: Snapshot, action: dict, now: str) -> None:
 
 def _add_comment(state: Snapshot, action: dict, now: str) -> None:
     item = _get_record(state["items"], action.get("id"), "Work item")
-    body = _read_text(action.get("body"), "Comment", 4_000)
+    body = _read_text(action.get("body"), "Comment", MAX_COMMENT_UNITS)
     item["comments"].append({"id": str(uuid4()), "body": body, "createdAt": now})
     item["updatedAt"] = now
     _add_activity(state, now, "commented", item["title"], f"Commented on {item['key']}.", item["id"])
+
+
+def _set_comment_check(state: Snapshot, action: dict, now: str) -> None:
+    item = _get_record(state["items"], action.get("id"), "Work item")
+    comment = _get_record(item["comments"], action.get("commentId"), "Comment")
+    checked = action.get("checked")
+    comment["body"] = set_checkbox(comment["body"], action.get("line"), checked)
+    item["updatedAt"] = now
+    verb = "Completed" if checked else "Reopened"
+    _add_activity(state, now, "updated", item["title"], f"{verb} a checklist item on {item['key']}.", item["id"])
 
 
 def _update_workspace(state: Snapshot, action: dict, now: str) -> None:
@@ -272,7 +283,8 @@ def _save_member(state: Snapshot, action: dict, now: str) -> None:
 
 _COMMANDS = {
     "createItem": _create_item, "updateItem": _update_item, "moveItem": _move_item,
-    "deleteItem": _delete_item, "addComment": _add_comment, "updateWorkspace": _update_workspace,
+    "deleteItem": _delete_item, "addComment": _add_comment, "setCommentCheck": _set_comment_check,
+    "updateWorkspace": _update_workspace,
     "saveStatus": _save_status, "saveMember": _save_member,
 }
 

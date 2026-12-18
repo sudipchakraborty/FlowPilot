@@ -183,7 +183,10 @@ class WorkspaceSettingsDialog(QDialog):
     def __init__(self, snapshot, dispatch, parent=None, *, extra_tabs=()):
         super().__init__(parent)
         self.setWindowTitle("Workspace settings")
-        self.resize(520, 415)
+        # Leave room for the host's email and collaboration tabs on scaled displays.
+        available = (parent or self).screen().availableGeometry()
+        width, height = (700, 590) if extra_tabs else (520, 415)
+        self.resize(min(width, available.width() - 32), min(height, available.height() - 64))
         self.dispatch = dispatch
         column = QVBoxLayout(self)
         tabs = QTabWidget()

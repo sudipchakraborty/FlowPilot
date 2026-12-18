@@ -1,0 +1,179 @@
+"""! Schedule one private GitHub transfer at a time without blocking the Qt UI."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from queue import Empty, SimpleQueue
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QMessageBox, QToolButton
+
+from ..core import WorkspaceError
+from .credentials import GitHubCredentials
+from .dialog import SyncDialog
+from .engine import SyncConfig, SyncEngine, state_directory
+from .remote import GitHubRemote
+
+
+def _sync(engine, notify, **options):
+    """! Operate entirely outside Qt so an exit check can finish after window destruction."""
+    try:
+        return engine.run(notify, **options), ""
+    except WorkspaceError as error:
+        return None, str(error)
+    except Exception:
+        # Exceptions from Git, a credential provider or the OS may contain private details.
+        return None, "Sync failed. Check the local files, internet connection and GitHub access."
+
+
+class SyncController:
+    """! Bind a single workspace to its status bar, Edit menu and background worker.
+
+    @param window Local workspace window with live administrator authorization.
+    @param directory Optional host-specific preferences directory.
+    @param remote_factory Callable accepting repository, key and a credential provider.
+    """
+
+    def __init__(self, window, *, directory=None, remote_factory=GitHubRemote):
+        self.window = window
+        self.path = window.workspace_path
+        self.directory = directory or state_directory(self.path)
+        self.remote_factory = remote_factory
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ProjectSync")
+        self.messages = SimpleQueue()
+        self.job = self.config = self.engine = self.conflict = self.dialog = None
+        self.closed = False
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.start)
+        self.poll = QTimer()
+        self.poll.timeout.connect(self._progress)
+        self.status = QToolButton(window)
+        self.status.setObjectName("projectSyncStatus")
+        self.status.clicked.connect(self.settings)
+        window.statusBar().addPermanentWidget(self.status)
+        menu = window.workspace_menu.edit_menu
+        self.settings_action = menu.addAction("Project sync…")
+        self.settings_action.triggered.connect(self.settings)
+        self.check = menu.addAction("Sync now")
+        self.check.triggered.connect(lambda: self.start(verify=True))
+        try:
+            self._use(SyncConfig.load(self.directory))
+        except (ValueError, OSError, TypeError):
+            self.check.setEnabled(False)
+            self._report("Check sync settings", "Cannot read this computer’s settings. Review and save them again.")
+
+    @property
+    def busy(self):
+        return self.job is not None
+
+    def _use(self, config):
+        self.timer.stop()
+        self.config, self.conflict, self.engine = config, None, None
+        self.check.setEnabled(False)
+        if config and config.enabled:
+            auth = GitHubCredentials(self.path, config.repository)
+            remote = self.remote_factory(config.repository, config.key, auth)
+            self.engine = SyncEngine(self.path, config, remote, self.directory)
+            self.timer.start(config.interval * 1000)
+            self.start(verify=True)
+        else:
+            self._report("Sync off", "This workspace is stored locally on this computer.")
+
+    def _authorize(self):
+        if self.closed or self.window.repository.account.role != "admin":
+            raise WorkspaceError("Ask a workspace administrator to manage project sync.")
+
+    def configure(self, config, token="", forget=False):
+        """! Authorize at save time and start a verified comparison of the chosen pair."""
+        self._authorize()
+        if self.busy:
+            raise WorkspaceError("Wait for the current check to finish.")
+        credentials = GitHubCredentials(self.path, config.repository)
+        if forget:
+            credentials.forget()
+        elif token:
+            credentials.save(token)
+        config.save(self.directory)
+        self._use(config)
+
+    def resolve(self, side, reviewed):
+        """! Require both a live administrator and the exact conflict shown for review."""
+        self._authorize()
+        if self.busy or side not in ("local", "remote") or not reviewed or reviewed != self.conflict:
+            raise WorkspaceError("The comparison changed. Review the current project versions.")
+        self.start(resolution=side, reviewed=reviewed, verify=True)
+
+    def settings(self):
+        """! Show settings without a background tick changing the decision under the user."""
+        try:
+            self._authorize()
+        except WorkspaceError as error:
+            QMessageBox.information(self.window, "Project sync", str(error))
+            return
+        self.timer.stop()
+        self.dialog = SyncDialog(self)
+        try:
+            self.dialog.exec()
+        finally:
+            self.dialog.deleteLater()
+            self.dialog = None
+            if self.engine and not self.closed:
+                self.timer.start(self.config.interval * 1000)
+
+    def _report(self, text, detail=None):
+        self.detail = detail or text
+        self.status.setText(text)
+        self.status.setToolTip(self.detail)
+        if self.dialog:
+            self.dialog.refresh()
+
+    def start(self, *, verify=False, resolution=None, reviewed=None):
+        """! Ignore overlapping ticks. Any edit during a transfer is picked up next time."""
+        if self.closed or self.busy or not self.engine:
+            return
+        self.check.setEnabled(False)
+        self.job = self.executor.submit(_sync, self.engine, self.messages.put, verify=verify,
+                                        resolution=resolution, reviewed=reviewed)
+        self._report("Checking remote project file…")
+        self.poll.start(100)
+
+    def _progress(self):
+        """! Only the GUI thread touches widgets. The workspace revision poll refreshes views."""
+        if self.closed or not self.job:
+            return
+        done = self.job.done()
+        while True:
+            try:
+                self._report(self.messages.get_nowait())
+            except Empty:
+                break
+        if not done:
+            return
+        self.poll.stop()
+        result, error = self.job.result()
+        self.job = None
+        self.check.setEnabled(True)
+        self.conflict = result.conflict if result else None
+        if error:
+            self._report("Sync pending · Retry", f"{error} Local work is saved. Retrying automatically.")
+        elif self.conflict:
+            detail = ("Both versions have changes. Choose a version to keep or cancel to leave both intact."
+                      if self.conflict.remote else "The remote project was deleted. Restore it from this PC or disable sync.")
+            self._report("Sync conflict · Review", detail)
+        else:
+            label = {"uploaded": "Uploaded", "downloaded": "Downloaded"}.get(result.action, "Synced")
+            self._report(f"{label} · {datetime.now():%H:%M}", "Project and attachments are in sync. Click for settings.")
+
+    def shutdown(self):
+        """! Close the UI immediately. Queue one final comparison after any in-flight transfer.
+
+        Python waits for executor workers before exiting. If offline, the persisted common
+        version is unchanged so the next launch detects any outstanding local edits.
+        """
+        if self.closed:
+            return
+        self.closed = True
+        self.timer.stop()
+        self.poll.stop()
+        if self.engine:
+            self.executor.submit(_sync, self.engine, lambda _: None)
+        self.executor.shutdown(wait=False)

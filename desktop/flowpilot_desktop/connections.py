@@ -37,15 +37,16 @@ def _port():
 class _RememberSignInFields:
     """! Apply the same opt-in and autofill behavior to either sign-in form."""
 
-    def __init__(self, store, username, password, feedback):
+    def __init__(self, store, username, password, feedback, *, autofill=True):
         self.store = store
         self.username = username
         self.password = password
         self.feedback = feedback
         self.scope = None
+        self._autofill = autofill
         self._autofilled = False
-        self.choice = QCheckBox("Remember sign-in")
-        self.choice.setToolTip("Save your username and password in Windows Credential Manager for this workspace.")
+        self.choice = QCheckBox("Remember sign-in and open automatically")
+        self.choice.setToolTip("Save this login in Windows Credential Manager. File → Sign out ends automatic sign-in.")
         self.choice.hide()
         self.choice.clicked.connect(self._choice_changed)
         self.username.textEdited.connect(self._username_edited)
@@ -61,7 +62,7 @@ class _RememberSignInFields:
         self.scope = scope
         available = self.store is not None and self.store.available and scope is not None
         self.choice.setVisible(available)
-        if not available or not load or self.username.text() or self.password.text():
+        if not available or not load or not self._autofill or self.username.text() or self.password.text():
             return
         try:
             saved = self.store.load(scope)
@@ -94,15 +95,18 @@ class _RememberSignInFields:
                 self.feedback.setText("The saved sign-in could not be removed from Windows Credential Manager.")
 
     def signed_in(self, parent, username, password):
+        """! Only a successful vault save allows automatic sign-in on the next launch."""
         if self.store is None or not self.store.available or self.scope is None:
-            return
+            return False
         try:
             if self.choice.isChecked():
                 self.store.save(self.scope, username, password)
+                return True
             else:
                 self.store.forget(self.scope)
         except OSError:
             QMessageBox.warning(parent, "Remember sign-in", "Windows could not update your saved sign-in details.")
+        return False
 
     def password_reset(self, username):
         self.username.setText(username)
@@ -133,15 +137,20 @@ class SignInDialog(QDialog):
     @param local_choices Optional (key, display name) pairs, current workspace first.
     @param select_local Resolve a key to accounts, session factory, scope and recovery.
     @param switching Keep the previous workspace available while choosing a new session.
+    @param resume_local Optional resolver returning a session when the current identity has access.
+    @param autofill Suppress saved passwords after sign-out or a failed startup check.
     """
 
     def __init__(self, accounts, local_session, parent=None, *, remembered_sign_in=None, local_scope=None,
-                 local_recovery=None, local_choices=(), select_local=None, switching=False):
+                 local_recovery=None, local_choices=(), select_local=None, switching=False, resume_local=None,
+                 autofill=True):
         super().__init__(parent)
         self._switching = switching
+        self._resume_local = resume_local
         self.setWindowTitle("Switch workspace" if switching else "Open FlowPilot")
         self.resize(650, 430)
         self.session = None
+        self.remembered = None  # An in-session workspace switch inherits the original choice.
         self.accounts = accounts
         self.local_session = local_session
         self.local_recovery = local_recovery
@@ -189,7 +198,7 @@ class SignInDialog(QDialog):
         self.local_feedback.setObjectName("errorText")
         self.local_feedback.setWordWrap(True)
         self.local_memory = _RememberSignInFields(remembered_sign_in, self.local_user, self.local_password,
-                                                  self.local_feedback)
+                                                  self.local_feedback, autofill=autofill)
         self.local_form.addRow(self.local_memory.choice)
         actions = QHBoxLayout()
         actions.addWidget(self.local_open)
@@ -236,7 +245,7 @@ class SignInDialog(QDialog):
         self.remote_feedback = text_label(role="muted")
         self.remote_feedback.setWordWrap(True)
         self.remote_memory = _RememberSignInFields(remembered_sign_in, self.remote_user, self.remote_password,
-                                                   self.remote_feedback)
+                                                   self.remote_feedback, autofill=autofill)
         self.fingerprint.textChanged.connect(self._remember_remote_scope)
         join_form.addRow(self.remote_memory.choice)
         actions = QHBoxLayout()
@@ -271,6 +280,12 @@ class SignInDialog(QDialog):
             return
         try:
             target = self._select_local(self.local_picker.itemData(index))
+            if self._resume_local is not None:
+                session = self._resume_local(target)
+                if session is not None:
+                    self.session = session
+                    self.accept()
+                    return
             setup = not target.accounts.has_accounts()
         except (OSError, ValueError, WorkspaceError) as error:
             with QSignalBlocker(self.local_picker):
@@ -293,7 +308,7 @@ class SignInDialog(QDialog):
         if self.setup:
             help_text = "Create the first administrator for this workspace."
         elif self._switching and self.local_picker is not None and self.local_picker.count() > 1:
-            help_text = "Choose a workspace and sign in. Cancel to keep your current session."
+            help_text = "Your workspaces open immediately. Other workspaces require a sign-in."
         elif self._switching:
             help_text = ("Only one local workspace is available. Use File → Create workspace to add another, "
                          "or join a LAN workspace.")
@@ -347,7 +362,7 @@ class SignInDialog(QDialog):
                 self.setup = False
                 self._local_mode()
             return
-        self.local_memory.signed_in(self, account.username, password)
+        self.remembered = self.local_memory.signed_in(self, account.username, password)
         self.local_password.setText("")
         self.repeat.setText("")
         self.local_email.clear()
@@ -413,8 +428,9 @@ class SignInDialog(QDialog):
             self.remote_feedback.setText(str(error))
             return
         self.session = session
+        self.remembered = False
         if self.remote_memory.scope == f"lan:{session.fingerprint}":
-            self.remote_memory.signed_in(self, session.account.username, self.remote_password.text())
+            self.remembered = self.remote_memory.signed_in(self, session.account.username, self.remote_password.text())
         self.remote_password.setText("")
         self.accept()
 
