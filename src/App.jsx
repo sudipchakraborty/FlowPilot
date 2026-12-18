@@ -85,6 +85,7 @@ export default function App() {
   const selected = items.find((item) => item.id === selectedId);
   const movedItem = dialog?.type === 'move' ? items.find((item) => item.id === dialog.id) : null;
   const isSettings = view === 'settings';
+  const showProjectStart = view === 'list' && projectId === null && items.length === 0 && !Object.values(filters).some(Boolean);
   const pageName = isSettings ? 'Workspace settings' : project?.title ?? (view === 'activity' ? 'Activity' : 'All work');
   const closeDialog = () => setDialog(null);
 
@@ -100,10 +101,14 @@ export default function App() {
     } });
   }
 
+  function createProject() {
+    createItem({ kind: 'project', parentId: null });
+  }
+
   return (
     <div className="app-shell">
       <Sidebar workspace={workspace} projects={projects} scopeId={project?.id} view={view} onNavigate={navigate}
-        onCreateProject={() => createItem({ kind: 'project', parentId: null })} mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
+        onCreateProject={createProject} mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
       <div className="app-body">
         <Topbar workspace={workspace} pageName={pageName} onHome={() => navigate('list')}
           onMenu={() => setMobileOpen(true)} onSearch={() => setDialog({ type: 'search' })} />
@@ -119,20 +124,27 @@ export default function App() {
             </div>
             {!isSettings && <div className="page-actions">
               {project && <button className="button" onClick={() => setSelectedId(project.id)}><PenLine size={16} /> Edit project</button>}
-              <button className="button primary" onClick={() => createItem()}><Plus size={18} /> New item</button>
+              <button className={showProjectStart ? 'button' : 'button primary'} onClick={() => createItem()}><Plus size={18} /> New item</button>
             </div>}
           </header>
 
           {isSettings ? <WorkspaceSettings state={state} onAction={dispatch} /> : (
             <>
-              {view !== 'activity' && <Summary items={scopedItems} statuses={statuses} dueSoon={dueSoon} filters={filters} onFilter={setFilters} />}
+              {view !== 'activity' && !showProjectStart && <Summary items={scopedItems} statuses={statuses} dueSoon={dueSoon} filters={filters} onFilter={setFilters} />}
               <WorkHeader key={project?.id ?? 'workspace'} view={view} onView={setView} state={state} filters={filters} onFilter={setFilters}
                 visibleCount={visibleItems.length} scopedCount={scopedItems.length} />
-              <WorkViews view={view} items={visibleItems} statuses={statuses} members={members} activity={scopedActivity}
+              {showProjectStart ? (
+                <section className="project-start" aria-labelledby="project-start-heading">
+                  <span className="page-project-icon project-start-icon"><FolderKanban size={26} strokeWidth={1.75} aria-hidden="true" /></span>
+                  <h2 id="project-start-heading">Start with a project</h2>
+                  <p>Open your new project from the sidebar to add epics and tasks.</p>
+                  <button className="button primary" onClick={createProject}><Plus size={18} aria-hidden="true" /> Create project</button>
+                </section>
+              ) : <WorkViews view={view} items={visibleItems} statuses={statuses} members={members} activity={scopedActivity}
                 allItems={items} showHierarchy selectedId={selectedId}
                 onOpen={setSelectedId} onCreate={createItem}
                 onStatus={(id, statusId) => quickAction({ type: 'updateItem', id, patch: { statusId } }, 'Status updated.')}
-                onMove={(id, parentId, beforeId) => quickAction({ type: 'moveItem', id, parentId, beforeId }, 'Work item moved.')} />
+                onMove={(id, parentId, beforeId) => quickAction({ type: 'moveItem', id, parentId, beforeId }, 'Work item moved.')} />}
             </>
           )}
         </main>

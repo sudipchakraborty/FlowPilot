@@ -2,7 +2,7 @@
 
 ## 2026-12-02 · Initial workspace
 
-FlowPilot starts as a local React and Vite workspace. A loopback Node API owns JSON writes and enforces the hierarchy. The workspace starts with three sample projects, sample work items, workflow statuses, and assignees.
+FlowPilot starts as a local React and Vite workspace. A loopback Node API owns JSON writes and enforces the hierarchy. The initial release shipped with three sample projects, sample work items, workflow statuses, and assignees.
 
 ### Implemented
 
@@ -25,3 +25,145 @@ This release supports one local workspace and one server process per JSON file. 
 
 - Re-ran the production build and all 21 tests before preparing the initial commit for `origin/main`.
 - The source release includes the sample seed and npm lockfile. Git ignores the editable workspace JSON, dependency directory, and build output.
+
+## 2026-12-02 · Fresh workspace
+
+- Changed the default seed to an empty workspace with Backlog, In progress, In review, and Done. New item keys begin at `FP-1`.
+- Added a **Create project** action on the empty All work list and documented how to create a first project and add its work in the README.
+- Backed up the previous local workspace to a Git-ignored `data/workspace.json.backup-*.json` file, verified the backup, cleared the active workspace, and restarted FlowPilot. The reset incremented the storage revision so stale browser sessions cannot overwrite it.
+- All 22 tests and the production build passed. The live API returned zero items, assignees, and activity entries after reset, and Chrome displayed the empty workspace. An isolated Chromium run verified creating the first project and adding a task beneath it.
+
+## 2026-12-02 · Native Python desktop app
+
+The desktop app uses Qt Widgets through PySide6. Its Python core owns workspace validation, actions, and JSON persistence. On first launch, it initializes from the existing browser workspace if present, or from the empty seed when there is no browser workspace. Desktop writes go to a separate JSON file from that point onward.
+
+- `desktop/flowpilot_desktop/core/` ports hierarchy, work item, comment, settings, activity, and validation rules to Python. Its JSON repository checks revisions, serializes writes across desktop processes, and atomically replaces the saved file. The window can accept another repository implementation through its constructor.
+- `desktop/flowpilot_desktop/views/` and `editor/` contain native list, board, timeline, activity, item, and move widgets. The desktop shell provides project navigation, filters, search, first-project setup, and workspace settings. Stale dialogs retain their original revision until a save succeeds.
+- `Run-Desktop.ps1` prepares the project-local Python environment and launches a native window. The first launch copied both live browser work items at revision 9 to the Git-ignored desktop JSON file. The two snapshots matched after migration. Subsequent edits are saved separately.
+- All 16 Python tests and all 22 existing browser tests passed. Offscreen Qt checks exercised first-project creation, scoped task creation, comments, cross-project moves, activity, search, board status changes, drag-and-drop events, and stale-dialog retries. Verified that a responding FlowPilot window opened on Windows and displayed the imported workspace.
+
+## 2026-12-03 · Desktop menus, themes, and workspace transfer
+
+- Desktop is the target for future FlowPilot updates. The native menu bar now provides File, Edit, View, Help, Support, and Theme. Existing shortcuts are available from the corresponding menus.
+- Theme applies System, Light, or Dark to open windows and dialogs. System follows Windows appearance. Qt settings retain the theme, selected project, view, and filters for each desktop workspace.
+- Item Details exposes **Add child Item** on every tab. The child form fixes the parent to the opened item, and saving a child preserves drafts in the original dialog.
+- File exports the complete workspace and portable display preferences to a versioned JSON file. Import validates the file, asks before replacing the active workspace, writes a recovery export, and uses the destination revision to reject stale writes. Support shows the workspace file path, where recovery exports are stored.
+- `menus.py` binds native menus to supplied callbacks. `theme.py` applies a theme to a supplied Qt application. `core/transfer.py` works with snapshot and preference inputs and shares the repository's atomic JSON writer.
+- All 28 desktop tests and `pip check` passed. Qt checks covered the All work double-click and child action, appearance changes, and import/export across independent temporary workspaces. The updated native Windows window opened and responded. The active workspace JSON hash matched before and after the restart.
+
+## 2026-12-03 · Sidebar project selection
+
+- Clicking a project in the desktop sidebar shows that project as the sole root in List, even when it has no work. The work views scope tasks to the selected project and stop at nested projects, which can be opened separately from the sidebar. All work shows the full hierarchy, and project activity retains its recorded history.
+- All 29 desktop tests passed. The navigation regression test clicks three projects in the sidebar, checks the right-hand List for each, and returns to All work to verify the full hierarchy.
+- Sidebar clicks now bring the selected project row to the top of the List and expand it. A previous All work scroll position could hide the row when switching through Activity to a project with many items. All 30 desktop tests passed, including the new scrolled-list regression test.
+
+## 2026-12-03 · Projects page
+
+- Replaced the named sidebar project rows and the plus button with one **Projects** navigation entry. It opens a list of all projects on the right in workspace order, including nested projects. Click a row or press Enter on it to open the project's work. **Create project** is available on the page.
+- The reusable `views/projects_view.py` widget receives project records and an ID lookup, then emits the selected project ID. The active page uses the existing preferences and import/export format.
+- All 31 desktop tests passed. Verified the empty workspace, project creation, and keyboard navigation in a disposable workspace. Confirmed in the running Windows app that the sidebar has one Projects entry and its four project names appear in the right pane.
+
+## 2026-12-03 · Project drag and child actions
+
+- Drag a row in **Projects** onto another project to nest it. The project list delegates the change to the workspace move command, preserves the existing descendants, and rejects circular or self drops. Hover over a project to see its current hierarchy path.
+- Right-click a project and choose **Add child item**. The existing item dialog fixes the parent to the clicked project and defaults the child type to Epic.
+- All 33 desktop tests passed. In a disposable Windows workspace, verified that both actions saved the correct parent IDs and that an existing child stayed with the moved project. Reloaded the updated app on the regular workspace without changing its workspace JSON.
+
+## 2026-12-03 · Expandable Projects folders
+
+- Projects uses a native tree with one row per project or child item. A single click selects a row. Double-click or Enter opens it. The **+** and **−** controls show and hide descendants, including work items and nested projects.
+- `view_model.project_rows()` supplies the project hierarchy from saved records. The tree keeps selection and expanded folders during refresh, and expands the destination after a project is moved into it. Drag-to-nest and the project context menu use the same workspace commands as before.
+- All 35 desktop tests passed, including folder expansion, opening child items, and hierarchy ordering. Verified in the Windows app that expanding Door controller reveals Smart Home, that a single click selects it, and that a double-click opens its work.
+
+## 2026-12-03 · Child-row actions and project schedules
+
+- Every row in the Projects tree can create a child from its context menu and can be dragged onto another row to change its parent. Existing descendants move with it, and circular drops are rejected. List and Board context menus also expose **Add child item**.
+- Item forms now have a **Scheduling** tab for predecessor links and optional three-point duration estimates. Older records still open. The workspace rejects circular or invalid dependencies and removes references to deleted items. Scheduling data is included in the existing JSON export and import flow.
+- **Gantt** extends the former Timeline with a calendar axis, date scaling, scrolling, and an Unscheduled section. The saved Timeline view key still opens Gantt.
+- **PERT** shows prerequisite arrows, expected durations, and slack, with critical paths highlighted when there are complete durations and no external prerequisites. It uses the work in the open project and displays cross-project prerequisites separately.
+- All 47 desktop tests passed. Rendered and inspected both charts with Windows Qt using a disposable project. Its PERT chart showed the expected 10-day critical path and the Gantt chart separated dated and unscheduled work. The updated desktop app launched on the regular workspace without changing its workspace JSON.
+
+## 2026-12-03 · Move Up and Move Down
+
+- The **Projects** and **List** context menus now move a row one position among its visible siblings. The commands preserve the item's parent and descendants, and disable the corresponding direction at a boundary.
+- The shared menu uses `view_model.sibling_moves()` to compute a saved-order insertion point. Both views submit it through the existing move command, so selection, workspace persistence, and activity history follow the normal move path.
+- All 51 desktop tests passed, including project and child-row menu moves, hidden sibling boundaries, and descendant preservation. Reopened the updated Windows app without changing its workspace JSON.
+
+## 2026-12-03 · Drag to reorder siblings
+
+- In **Projects** and **List**, dropping onto a sibling moves the dragged item to the target's position under the same parent. Move down to insert after the target, or move up to insert before it. **Shift** forces nesting, and a drop onto an item under a different parent nests by default. List retains its explicit top-edge insertion gesture.
+- Both trees use one drop resolver for the preview and saved move. Insertion lines show the new sibling position, including after the visible children of an expanded row. An outline marks nesting.
+- All 55 desktop tests passed. Windows Qt checks verified the insertion line after an expanded subtree and the nesting outline when Shift is held. Reopened the updated app without changing the regular workspace JSON.
+
+## 2026-12-03 · Assignee details
+
+- Desktop **Workspace settings → Assignees** now supports optional **EMP Code**, **Mobile No.**, and **Email ID** fields in both Add and Edit. These fields use text to preserve leading zeros and phone prefixes.
+- The form shares its field definitions with desktop workspace validation. Older assignee records can omit the fields, and clearing a field saves it as blank. The existing workspace save and portable export include the details.
+- All 59 desktop tests passed, including saving and reopening the editor and round-tripping the fields through the portable export. Windows Qt checks rendered all three fields in the assignee form. The updated desktop app reopened without changing the regular workspace JSON.
+
+## 2026-12-03 · Create project from blank space
+
+- Right-click blank space in desktop **Projects** to open **Create project**, including when the workspace has no projects yet. The menu invokes the same root-project form as the header button. Right-click an existing row for its item commands.
+- All 60 desktop tests passed. The Qt regression test opens both blank-space menus, submits the real form, and checks that the project is saved at the workspace root. Reopened the updated Windows app without changing the regular workspace JSON.
+
+## 2026-12-04 · Desktop collaboration, files, and offline tools
+
+- The native app now opens to local or LAN sign-in. The first local account is an administrator. Administrators manage accounts and workspace settings, Editors update work, and Viewers can read work and download attachments. Named changes appear in Activity. Revoked sessions require sign-in again.
+- `collaboration/` provides the authorized workspace adapters, account store, persistent TLS identity, discovery, and host service. One desktop hosts the authoritative JSON workspace. Clients discover hosts over IPv4 or enter the address and port, then connect using the host fingerprint. The Qt client refreshes roughly once per second. Revision checks reject stale writes.
+- `attachments/` provides an injected storage interface and an Attachments tab for every saved item or project. Files up to 25 MiB are kept in a sibling folder and linked by stable item ID. Moves and renames preserve that link. Deletion hides the files and preserves recovery data. Back up the attachment folder with the workspace.
+- Item and project deletion goes through the same two confirmations from the editor and the offline command console. The console routes create, rename, move, status, and delete through the regular workspace actions. Ask Prabha answers common workspace questions offline and can use an installed local Ollama model for generated responses.
+- The desktop uses a navy, slate, and teal palette across System, Light, and Dark. The left navigation can collapse from the top bar or menu and remembers its state by workspace.
+- `notifications/` adds SMTP settings, recurring checks, a persistent delivery queue, retries, and duplicate prevention. Configure overdue and issue rules in Workspace settings. The host sends overdue mail to the assignee or fallback address. An open item marked as an issue or given the configured issue status sends to the issue recipient when enabled. Credentials are read from the host process environment.
+- Windows Qt checks exercised first-run setup, sign-out and re-entry, the collapsed sidebar, offline commands, and Ask Prabha. Separate Windows processes verified shared work and a 25 MiB attachment over pinned TLS on loopback. The local SMTP test delivered to a disposable relay. Non-loopback HTTPS on this test machine was intercepted by its security software and correctly failed fingerprint verification. A second physical computer and a production mail relay remain unverified.
+- The final checks passed 95 desktop tests, 22 browser tests, the Vite production build, the Python dependency check, and PowerShell launcher parsing. The regular desktop workspace matched its pre-test SHA-256 hash.
+
+## 2026-12-07 · Desktop sign-in password visibility
+
+- Added an eye button to the local and LAN sign-in password fields and the first-administrator confirmation field. Passwords start masked. The button reveals or masks its field without changing the typed text.
+- `desktop/flowpilot_desktop/password_field.py` provides the reusable Qt input. It takes a field label, character limit, and optional parent, and supplies accessible Show password and Hide password labels.
+- All 96 desktop tests passed. Verified all three fields in the sign-in regression test, checked the button with mouse and keyboard in Windows light and dark themes, and reopened the updated desktop sign-in window.
+
+## 2026-12-14 - Local desktop test sign-in
+
+- Created an independent local workspace at data/desktop-workspace.json.test.json with the administrator username flowpilot-test. The workspace and account store are Git-ignored runtime files.
+- Verified the new account through the desktop sign-in dialog and left the test workspace's sign-in window open. Reopen it with the desktop launcher using -Workspace data/desktop-workspace.json.test.json. The password is omitted from this log.
+
+## 2026-12-14 - Remembered sign-in and email password recovery
+
+- Added optional remembered sign-in for local workspaces and verified LAN hosts. `remember_sign_in.py` uses Windows Credential Manager with a workspace-specific or host-specific scope and an injectable vault adapter. The sign-in forms fill saved credentials and clear the stored pair when the user clears the checkbox.
+- Added recovery email enrollment during first-administrator setup and account editing. `collaboration/recovery.py` issues 10-minute single-use codes, limits requests and attempts, and invalidates active sessions when the password changes. The same recovery dialog and account store support local and LAN accounts.
+- `notifications/recovery.py` uses the workspace SMTP settings with TLS or STARTTLS. The recovery dialog takes an injected service, and the LAN host dispatches email requests through a bounded in-memory queue.
+- Verified Windows Credential Manager save, read, update, and removal with a disposable entry. Verified that a disposable TLS SMTP relay received a reset email and that its code changed the password. Checked pinned LAN recovery and reopened the updated test workspace to a responsive sign-in window.
+- The full desktop run passed 116 tests and pip check. The final targeted run passed all five sign-in UI tests, including the local reset test added during the full run.
+
+## 2026-12-14 - Earlier desktop projects review workspace
+
+- Created an independent project snapshot at data/desktop-workspace.json.earlier-projects.json from the original desktop workspace. The review sign-in uses the local administrator username earlier-projects. Runtime files are Git-ignored.
+- Verified the review login through the desktop sign-in dialog and compared its saved project and work item records with the imported snapshot. The account password is omitted from this log.
+
+## 2026-12-18 - Local desktop account recovery
+
+- Reset the administrator password for the default desktop workspace at the owner's request. The local account store rotated the session stamp. No password was saved in this log.
+- Verified the new sign-in with the native dialog offscreen and read the workspace as administrator. The workspace JSON was byte-for-byte unchanged. The test and review workspaces were untouched.
+
+## 2026-12-18 - Create and activate local desktop workspaces
+
+- Added **File → Create workspace…** and **File → Make active** in the native desktop app. The creation form sets up an independent administrator and immediately opens an empty workspace. The window title and File menu check mark identify the active workspace.
+- Added `workspace_library.py` to publish the account store and workspace together under `<original-file>.workspaces/<id>/`. Folder IDs stay stable across renames. New files use the template's workflow statuses and start with empty projects, activity and assignees. Runtime folders are Git-ignored.
+- Moved desktop session setup into `desktop_workspaces.py`. Each local choice uses its own credentials, recovery, attachments, notifications, LAN host and display preferences. The sign-in picker defaults to the last successful local selection. Explicit launcher paths take precedence. Cancellation and failed authentication keep the previous workspace open.
+- Documented the workflow and backup location in README.md. Tested the actual Qt menu commands in a temporary workspace, switched back, signed out and reopened the second workspace. Checked Windows rendering for both menus and dialogs. The user's existing workspace and running session were left intact.
+- All 132 desktop tests passed with `python -m unittest discover -v` in `desktop/`, including failure handling, credential isolation, preference restoration and explicit launcher overrides.
+
+## 2026-12-18 - Desktop toolbar creation shortcuts
+
+- Added **Create workspace** (grid with a plus) and **Create project** (folder with a plus) to the top bar between the location and connection badge. The reusable `creation_shortcuts.py` module takes the existing File menu actions so both entry points share dialogs, shortcuts and permissions.
+- The buttons have accessible names, hover labels and icons that follow the active theme. On narrow windows the account badge can show a shorter label, and long locations keep their full text in a tooltip.
+- Verified both buttons with Qt mouse clicks using disposable workspaces. Canceling left the original intact, creating a workspace activated it, and the project was saved at its root. The viewer account could not create projects. Checked the marked position in Windows light and dark themes at 150% scaling and at the minimum window width.
+- The desktop suite passed 134 tests. All three focused toolbar tests passed after adding the layout and icon regression check. A separate Qt run confirmed Ctrl+Shift+N, switching workspaces and reopening the saved project. Launched the updated desktop sign-in window without closing the earlier session.
+
+## 2026-12-18 - Bottom-left workspace switcher
+
+- Added **Switch workspace** below Workspace settings and linked it to **File → Switch workspace…**. When the sidebar is hidden, the same button moves to the left of Command console. The bottom bar accepts a control from its host window.
+- The picker marks the current local workspace and supports local sign-in and LAN connections. Canceling or entering an incorrect password keeps the previous session open. **File → Sign out** ends the session and returns to sign-in. **Make active** remains available for selecting a workspace by name.
+- Verified the placement in Windows light and dark themes. Used temporary workspaces to test switching in both directions, restoring a hidden sidebar, canceling, retaining saved preferences and signing out. Also switched from a local administrator to a viewer on a TLS loopback host and back. No second physical computer was used.
+- All 138 desktop tests passed. The updated desktop app launched to a responsive sign-in window while the earlier session remained open.

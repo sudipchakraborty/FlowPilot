@@ -101,6 +101,12 @@ h1, h2, p { margin: 0; }
 .page-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 5px; }
 .page-actions .primary { min-height: 40px; padding-inline: 13px; }
 
+.project-start { display: grid; min-height: 315px; place-content: center; justify-items: center; gap: 10px; padding: 32px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: center; }
+.project-start-icon { width: 54px; height: 54px; margin-bottom: 4px; background: var(--brand-pale); color: var(--brand); }
+.project-start h2 { font-family: 'Manrope Variable', system-ui, sans-serif; font-size: 1.35rem; font-weight: 800; letter-spacing: -0.025em; }
+.project-start p { color: var(--muted); font-size: 1rem; line-height: 1.5; }
+.project-start .button { margin-top: 7px; }
+
 .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 21px; }
 .summary-card { display: flex; min-width: 0; min-height: 85px; align-items: center; gap: 12px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: left; }
 .summary-card:hover, .summary-card[aria-pressed='true'] { border-color: #c9c2f1; background: #fdfcff; }

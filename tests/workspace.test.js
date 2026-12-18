@@ -33,7 +33,7 @@ const seed = {
   activity: [],
 };
 
-async function useApi(t, { initializeData, withFrontend = false } = {}) {
+async function useApi(t, { initializeData, withFrontend = false, seedSnapshot = seed } = {}) {
   const { createWorkspaceServer, createJsonWorkspaceRepository } = await import('../server/index.js');
   const directory = await mkdtemp(join(tmpdir(), 'flowpilot-test-'));
   const seedFile = join(directory, 'seed.json');
@@ -52,7 +52,7 @@ async function useApi(t, { initializeData, withFrontend = false } = {}) {
     }
     await rmdir(directory);
   });
-  await writeFile(seedFile, JSON.stringify(seed));
+  await writeFile(seedFile, JSON.stringify(seedSnapshot));
   if (initializeData !== undefined) await writeFile(dataFile, initializeData);
   if (distDirectory) {
     await mkdir(distDirectory);
@@ -98,6 +98,23 @@ async function apply(api, expectedRevision, action) {
   assert.equal(response.status, 200, JSON.stringify(data));
   return data;
 }
+
+test('starts a new workspace empty and assigns FP-1 to its first project', async (t) => {
+  const seedSnapshot = JSON.parse(await readFile(new URL('../data/seed.json', import.meta.url), 'utf8'));
+  const { api } = await useApi(t, { seedSnapshot });
+  const response = await api.read();
+  assert.equal(response.status, 200);
+  const initial = await response.json();
+  assert.deepEqual(initial.items, []);
+  assert.deepEqual(initial.members, []);
+  assert.deepEqual(initial.activity, []);
+  assert.deepEqual(initial.statuses.map(({ id }) => id), ['backlog', 'in-progress', 'in-review', 'done']);
+
+  const workspace = await apply(api, initial.revision, { type: 'createItem', item: { title: 'My first project', kind: 'project', parentId: null } });
+  assert.equal(workspace.items.length, 1);
+  assert.equal(workspace.items[0].key, 'FP-1');
+  assert.equal(workspace.items[0].statusId, 'backlog');
+});
 
 test('moves a project beneath another project and preserves the complete subtree across restart', async (t) => {
   const { api, start } = await useApi(t);

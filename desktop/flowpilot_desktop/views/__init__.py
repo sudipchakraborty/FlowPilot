@@ -1,0 +1,79 @@
+"""Native workspace views bound to app state through parameters and signals."""
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QTabWidget
+
+from .activity_view import ActivityView
+from .board_view import BoardView
+from .list_view import ListView
+from .pert_view import PertView
+from .timeline_view import TimelineView
+
+__all__ = ["WorkspaceViews"]
+
+
+class WorkspaceViews(QTabWidget):
+    """! Display workspace views with stable keys for saved preferences.
+
+    The host owns selection scope, workspace state and mutations. View commands
+    expose item identifiers so the same widgets can be used with other storage adapters.
+    """
+
+    item_open_requested = Signal(str)
+    move_dialog_requested = Signal(str)
+    item_child_requested = Signal(str)
+    status_requested = Signal(str, str)
+    move_requested = Signal(str, object, object)
+    create_requested = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("workspaceViews")
+        self.setDocumentMode(True)
+        self.list_view = ListView(self)
+        self.board_view = BoardView(self)
+        self.timeline_view = TimelineView(self)
+        self.activity_view = ActivityView(self)
+        self.pert_view = PertView(self)
+        tabs = (
+            ("list", "List", self.list_view),
+            ("board", "Board", self.board_view),
+            ("timeline", "Gantt", self.timeline_view),
+            ("activity", "Activity", self.activity_view),
+            ("pert", "PERT", self.pert_view),
+        )
+        self.view_keys = tuple(key for key, _, _ in tabs)
+        for _, caption, view in tabs:
+            self.addTab(view, caption)
+            view.item_open_requested.connect(self.item_open_requested.emit)
+        self.list_view.move_dialog_requested.connect(self.move_dialog_requested.emit)
+        self.list_view.item_child_requested.connect(self.item_child_requested.emit)
+        self.list_view.move_requested.connect(self.move_requested.emit)
+        self.board_view.move_dialog_requested.connect(self.move_dialog_requested.emit)
+        self.board_view.item_child_requested.connect(self.item_child_requested.emit)
+        self.board_view.status_requested.connect(self.status_requested.emit)
+        self.board_view.create_requested.connect(self.create_requested.emit)
+
+    def refresh(self, snapshot, items=None, activity=None, *, project=None, pert_items=None):
+        """! Refresh workspace views with the new snapshot and scoped results.
+
+        @param snapshot The workspace read model containing work, workflow, and assignees.
+        @param items Work items visible after project and filter selection, or None for all work.
+        @param activity Visible audit events, or None for all workspace activity.
+        @param project Selected project to display as the List root above its filtered work.
+        @param pert_items Project work before display filters, so prerequisite chains stay complete.
+        """
+        all_items = snapshot.get("items", [])
+        statuses = snapshot.get("statuses", [])
+        items = all_items if items is None else items
+        activity = snapshot.get("activity", []) if activity is None else activity
+        by_id = {item["id"]: item for item in all_items}
+        status_by_id = {status["id"]: status for status in statuses}
+        member_by_id = {member["id"]: member for member in snapshot.get("members", [])}
+        list_items = items if project is None else [project, *items]
+        self.list_view.refresh(list_items, by_id, status_by_id, member_by_id)
+        self.board_view.refresh(items, by_id, statuses, member_by_id)
+        self.timeline_view.refresh(items, by_id, status_by_id)
+        self.activity_view.refresh(activity, by_id)
+        if self.currentWidget() is self.pert_view:
+            self.pert_view.refresh(items if pert_items is None else pert_items, by_id)

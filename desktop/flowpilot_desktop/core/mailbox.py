@@ -1,0 +1,21 @@
+"""! Single-recipient mailbox validation shared by account recovery and notifications."""
+
+from email.errors import HeaderParseError
+from email.headerregistry import Address
+
+
+def mailbox(value: str) -> str:
+    """! Return a bare mailbox suitable for a single recipient, or an empty string."""
+    if not isinstance(value, str) or len(value) > 320 or any(ord(char) < 32 for char in value):
+        return ""
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        address = Address(addr_spec=value)
+        if address.username and address.domain:
+            domain = address.domain.encode("idna").decode("ascii")
+            return Address(username=address.username, domain=domain).addr_spec
+    except (HeaderParseError, TypeError, ValueError):
+        pass
+    return ""

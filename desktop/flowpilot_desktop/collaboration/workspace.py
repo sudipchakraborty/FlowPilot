@@ -1,0 +1,101 @@
+"""! Authorized access to a workspace repository and attachment storage."""
+
+from ..attachments.store import MAX_ATTACHMENT_BYTES
+from ..core.errors import WorkspaceError
+from ..core.workspace import apply_action
+from .accounts import Account, AccountStore, authorize
+
+
+class LocalWorkspace:
+    """! Protect the shared workspace command path for both local and remote actors.
+
+    @param repository Underlying revision-aware workspace repository.
+    @param accounts Workspace account store.
+    @param account Authenticated identity, optional until the first admin is created.
+    @param attachment_service Optional item attachment storage with list/add/download/remove methods.
+    """
+
+    def __init__(self, repository, accounts: AccountStore, account: Account | None = None, attachment_service=None):
+        self._repository = repository
+        self.data_path = getattr(repository, "data_path", None)
+        self.seed_path = getattr(repository, "seed_path", None)
+        self._accounts = accounts
+        self._actor = account
+        self.attachments = None if attachment_service is None else _AuthorizedAttachments(attachment_service, self)
+
+    @property
+    def account(self) -> Account:
+        """! Return the live identity, or the unconfigured workspace's local owner."""
+        return self._accounts.resolve(self._actor)
+
+    def read(self):
+        """! Load the current workspace snapshot after checking the session."""
+        authorize(self.account.role, "read")
+        return self._repository.read()
+
+    def apply_action(self, action: dict, expected_revision: int):
+        """! Authorize and execute an operation against one committed revision."""
+        command = action.get("type") if isinstance(action, dict) else None
+
+        def transform(snapshot):
+            actor = self.account
+            authorize(actor.role, command)
+            if command == "deleteItem":
+                target = next((item for item in snapshot["items"] if item["id"] == action.get("id")), None)
+                if target is not None and action.get("confirmation") != target["key"]:
+                    raise WorkspaceError(f"Type {target['key']} to confirm deletion.", code="confirmation_required")
+            result = apply_action(snapshot, action)
+            if self._actor is not None:
+                result["activity"][0]["actor"] = actor.username
+            return result
+
+        authorize(self.account.role, command)
+        return self._repository.transact(expected_revision, transform)
+
+    def transact(self, expected_revision: int, transform):
+        """! Allow the local administrator to replace the workspace during import."""
+        authorize(self.account.role, "replaceWorkspace")
+
+        def authorized_transform(snapshot):
+            authorize(self.account.role, "replaceWorkspace")
+            return transform(snapshot)
+
+        return self._repository.transact(expected_revision, authorized_transform)
+
+    def list_accounts(self):
+        """! List the workspace's named accounts for an administrator."""
+        return self._accounts.list_accounts(self._actor)
+
+    def save_account(self, username: str, role: str, password: str | None = None, *, email: str | None = None):
+        """! Add or edit a workspace account for an administrator."""
+        return self._accounts.save_account(self._actor, username, role, password, email=email)
+
+    def remove_account(self, username: str):
+        """! Remove a workspace account for an administrator."""
+        return self._accounts.remove_account(self._actor, username)
+
+
+class _AuthorizedAttachments:
+    """! Apply the workspace session policy before accessing attachment storage."""
+
+    def __init__(self, service, workspace: LocalWorkspace):
+        self._service = service
+        self._workspace = workspace
+        self.root = getattr(service, "root", None)
+        self.max_bytes = getattr(service, "max_bytes", MAX_ATTACHMENT_BYTES)
+
+    def list(self, item_id):
+        authorize(self._workspace.account.role, "attachmentList")
+        return self._service.list(item_id)
+
+    def add(self, item_id, name, content):
+        authorize(self._workspace.account.role, "attachmentAdd")
+        return self._service.add(item_id, name, content)
+
+    def download(self, item_id, attachment_id):
+        authorize(self._workspace.account.role, "attachmentDownload")
+        return self._service.download(item_id, attachment_id)
+
+    def remove(self, item_id, attachment_id):
+        authorize(self._workspace.account.role, "attachmentRemove")
+        return self._service.remove(item_id, attachment_id)

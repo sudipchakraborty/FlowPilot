@@ -2,5 +2,14 @@ node_modules/
 dist/
 data/workspace.json
 data/workspace.json.*
+data/desktop-workspace.json
+data/desktop-workspace.json.*
+data/.desktop-workspace.json.*.tmp
+data/*.json.attachments/
+data/*.json.collaboration/
+data/*.json.notifications.sqlite3*
+data/*.json.workspaces/
+desktop/.venv/
+__pycache__/
 *.local
 *.log
