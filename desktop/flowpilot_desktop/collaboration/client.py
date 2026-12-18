@@ -12,6 +12,7 @@ from ..attachments.store import MAX_ATTACHMENT_BYTES
 from ..core.errors import RevisionConflict, WorkspaceError
 from ..core.schema import validate_snapshot
 from .accounts import Account, ROLES
+from .profile import decode_avatar, display_name_text, encode_avatar
 
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
@@ -37,7 +38,12 @@ def _account_from_json(data) -> Account:
     email = data.get("email", "")
     if not isinstance(email, str):
         raise _protocol_error()
-    return Account(data["username"], data["role"], email=email)
+    try:
+        name = display_name_text(data.get("displayName", ""))
+        avatar = decode_avatar(data.get("avatarPng", ""))
+    except WorkspaceError as error:
+        raise _protocol_error() from error
+    return Account(data["username"], data["role"], email=email, display_name=name, avatar_png=avatar)
 
 
 class _PinnedTransport:
@@ -122,6 +128,30 @@ class RemoteWorkspace:
 
     def _request(self, path, payload=None, *, timeout=None):
         return self._transport.request(path, payload if payload is not None else {}, self._token, timeout=timeout)
+
+    def _profile_request(self, route, payload=None):
+        updated = _account_from_json(self._request(route, payload))
+        if updated.username != self.account.username or updated.role != self.account.role:
+            raise _protocol_error()
+        self.account = updated
+        return updated
+
+    def read_profile(self) -> Account:
+        """! Fetch this session's private profile, including its recovery mailbox."""
+        return self._profile_request("/profile")
+
+    def save_profile(self, *, display_name: str | None = None, email: str | None = None,
+                     avatar_png: bytes | None = None, current_password: str = "",
+                     new_password: str | None = None) -> Account:
+        """! Apply personal settings on the verified host without sending a target username.
+
+        @see AccountStore.save_profile for optional fields and password requirements.
+        """
+        return self._profile_request("/profile/save", {
+            "displayName": display_name, "email": email,
+            "avatarPng": None if avatar_png is None else encode_avatar(avatar_png),
+            "currentPassword": current_password, "newPassword": new_password,
+        })
 
     @staticmethod
     def request_password_reset(host: str, port: int, fingerprint: str, username: str, email: str):

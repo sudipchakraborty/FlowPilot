@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the standalone executable is installed. User libraries live outside INSTALLFOLDER. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="FlowPilot" Manufacturer="FlowPilot" Version="$(Version)"
+           Scope="perUser" UpgradeCode="EC9E39FA-E085-47BC-888B-E9BB7E704F23">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of FlowPilot is already installed."
+                  AllowSameVersionUpgrades="yes" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="none" />
+    <Icon Id="FlowPilot.ico" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="FlowPilot.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="USERPROGRAMS" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="FlowPilot">
+          <Component Id="DesktopApp" Guid="AC23347D-788D-4413-8495-1CF3E38F5195">
+            <File Id="FlowPilotExe" Source="$(Executable)" />
+            <RegistryValue Root="HKCU" Key="Software\FlowPilot\Installer" Name="Version"
+                           Type="string" Value="[ProductVersion]" KeyPath="yes" />
+            <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="FlowPilot"
+                      Target="[#FlowPilotExe]" WorkingDirectory="INSTALLFOLDER" Icon="FlowPilot.ico" />
+            <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="FlowPilot"
+                      Target="[#FlowPilotExe]" WorkingDirectory="INSTALLFOLDER" Icon="FlowPilot.ico" />
+            <RemoveFolder Id="INSTALLFOLDER" On="uninstall" />
+            <RemoveFolder Id="USERPROGRAMS" Directory="USERPROGRAMS" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Title="FlowPilot Desktop" Level="1">
+      <ComponentRef Id="DesktopApp" />
+    </Feature>
+  </Package>
+</Wix>

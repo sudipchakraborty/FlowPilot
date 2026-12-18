@@ -32,6 +32,32 @@ def _finite_float(value: str) -> float:
     return number
 
 
+def workspace_document(snapshot: Snapshot, preferences: dict[str, Any]) -> dict:
+    """! Build the common JSON payload for exports with or without file attachments."""
+    validate_snapshot(snapshot)
+    if not isinstance(preferences, dict):
+        raise WorkspaceError("Desktop preferences must be a JSON object.")
+    return {"format": _FORMAT, "version": _VERSION, "snapshot": snapshot, "preferences": preferences}
+
+
+def read_workspace_document(stream) -> dict:
+    """! Validate a portable document from an open JSON file or archive member."""
+    try:
+        bundle = json.load(
+            stream, object_pairs_hook=_unique_fields, parse_float=_finite_float, parse_constant=_finite_float,
+        )
+        if not isinstance(bundle, dict) or bundle.get("format") != _FORMAT:
+            raise ValueError("Choose a file created with FlowPilot desktop Export.")
+        if type(bundle.get("version")) is not int or bundle["version"] != _VERSION:
+            raise ValueError("This FlowPilot desktop export version is unsupported.")
+        validate_snapshot(bundle.get("snapshot"))
+        if not isinstance(bundle.get("preferences"), dict):
+            raise ValueError("Desktop preferences must be a JSON object.")
+        return bundle
+    except (WorkspaceError, ValueError, RecursionError) as error:
+        raise WorkspaceError(f"Could not open workspace export. {error}", code="invalid_export") from error
+
+
 def export_workspace(path: str | Path, snapshot: Snapshot, preferences: dict[str, Any]) -> None:
     """! Write a portable export of one workspace and its desktop settings.
 
@@ -42,15 +68,7 @@ def export_workspace(path: str | Path, snapshot: Snapshot, preferences: dict[str
     """
     path = Path(path)
     try:
-        validate_snapshot(snapshot)
-        if not isinstance(preferences, dict):
-            raise ValueError("Desktop preferences must be a JSON object.")
-        write_json_atomically(path, {
-            "format": _FORMAT,
-            "version": _VERSION,
-            "snapshot": snapshot,
-            "preferences": preferences,
-        })
+        write_json_atomically(path, workspace_document(snapshot, preferences))
     except (WorkspaceError, TypeError, ValueError, RecursionError) as error:
         raise WorkspaceError(f"Could not write workspace export. {error}", code="invalid_export") from error
     except OSError as error:
@@ -69,25 +87,12 @@ def read_workspace_export(path: str | Path) -> tuple[Snapshot, dict[str, Any]]:
     path = Path(path)
     try:
         with path.open("r", encoding="utf-8-sig") as stream:
-            bundle = json.load(
-                stream, object_pairs_hook=_unique_fields, parse_float=_finite_float, parse_constant=_finite_float,
-            )
-        if not isinstance(bundle, dict) or bundle.get("format") != _FORMAT:
-            raise ValueError("Choose a file created with FlowPilot desktop Export.")
-        if type(bundle.get("version")) is not int or bundle["version"] != _VERSION:
-            raise ValueError("This FlowPilot desktop export version is unsupported.")
-        snapshot = bundle.get("snapshot")
-        preferences = bundle.get("preferences")
-        validate_snapshot(snapshot)
-        if not isinstance(preferences, dict):
-            raise ValueError("Desktop preferences must be a JSON object.")
-    except (WorkspaceError, ValueError, RecursionError) as error:
-        raise WorkspaceError(f"Could not open workspace export. {error}", code="invalid_export") from error
+            bundle = read_workspace_document(stream)
     except OSError as error:
         raise WorkspaceError(
             f"Could not read {path.name}. {error.strerror or error}", code="transfer_io_error", status=500,
         ) from error
-    return snapshot, preferences
+    return bundle["snapshot"], bundle["preferences"]
 
 
 def create_workspace_backup(

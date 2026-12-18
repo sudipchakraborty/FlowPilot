@@ -1,9 +1,11 @@
 """! Authorized access to a workspace repository and attachment storage."""
 
+from threading import Lock
+
 from ..attachments.store import MAX_ATTACHMENT_BYTES
 from ..core.errors import WorkspaceError
 from ..core.workspace import apply_action
-from .accounts import Account, AccountStore, authorize
+from .accounts import Account, AccountStore, authorize, credentials_required
 
 
 class LocalWorkspace:
@@ -21,12 +23,35 @@ class LocalWorkspace:
         self.seed_path = getattr(repository, "seed_path", None)
         self._accounts = accounts
         self._actor = account
+        self._actor_lock = Lock()
         self.attachments = None if attachment_service is None else _AuthorizedAttachments(attachment_service, self)
 
     @property
     def account(self) -> Account:
         """! Return the live identity, or the unconfigured workspace's local owner."""
-        return self._accounts.resolve(self._actor)
+        # Background refreshes must never observe a partially rotated session.
+        with self._actor_lock:
+            return self._accounts.resolve(self._actor)
+
+    def read_profile(self) -> Account:
+        """! Fetch the authenticated account's latest private profile."""
+        if self._actor is None:
+            raise credentials_required()
+        return self.account
+
+    def save_profile(self, *, display_name: str | None = None, email: str | None = None,
+                     avatar_png: bytes | None = None, current_password: str = "",
+                     new_password: str | None = None) -> Account:
+        """! Save personal settings and keep this session valid after a password change.
+
+        @see AccountStore.save_profile for optional fields and password requirements.
+        """
+        with self._actor_lock:
+            self._actor = self._accounts.save_profile(
+                self._actor, display_name=display_name, email=email, avatar_png=avatar_png,
+                current_password=current_password, new_password=new_password,
+            )
+            return self._actor
 
     def read(self):
         """! Load the current workspace snapshot after checking the session."""

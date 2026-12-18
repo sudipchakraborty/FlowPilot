@@ -34,8 +34,17 @@ class WorkspaceMenuBar(QMenuBar):
             self._active_menu.aboutToShow.connect(lambda: self._workspace_choices(self._active_menu, commands))
         if self.create_workspace_action or self.switch_workspace_action:
             file_menu.addSeparator()
-        self._export = self._add_action(file_menu, "Export…", commands["export"])
-        self._import = self._add_action(file_menu, "Import…", commands["import"])
+        self.import_workspace_action = None
+        if "export_workspace" in commands and "import_workspace" in commands:
+            self._export = self._add_action(file_menu, "Export workspace…", commands["export_workspace"])
+            self._export.setStatusTip("Save the signed-in workspace. Switch workspace to choose another one.")
+            self.import_workspace_action = self._add_action(file_menu, "Import workspace…", commands["import_workspace"])
+            self.import_workspace_action.setStatusTip("Open a package or JSON export as a new local workspace")
+            self._import = self._add_action(file_menu, "Replace active from JSON…", commands["import"])
+            self._import.setStatusTip("Save a recovery copy, then replace the active workspace data and display settings")
+        else:
+            self._export = self._add_action(file_menu, "Export…", commands["export"])
+            self._import = self._add_action(file_menu, "Import…", commands["import"])
         file_menu.addSeparator()
         if "sign_out" in commands:
             self._add_action(file_menu, "Sign out", commands["sign_out"])
@@ -114,3 +123,5 @@ class WorkspaceMenuBar(QMenuBar):
             self.create_workspace_action.setEnabled(can_read)
         self._settings.setEnabled(can_admin)
         self._import.setEnabled(can_import)
+        if self.import_workspace_action is not None:
+            self.import_workspace_action.setEnabled(can_import)

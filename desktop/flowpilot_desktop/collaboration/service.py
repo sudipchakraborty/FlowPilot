@@ -19,6 +19,7 @@ from ..core.schema import is_safe_integer
 from .accounts import Account, AccountStore, authorize, credentials_required
 from .discovery import DEFAULT_PORT, DISCOVERY_PORT, DiscoveryResponder, local_ipv4_addresses
 from .identity import load_identity
+from .profile import MAX_AVATAR_TEXT, decode_avatar, encode_avatar
 from .workspace import LocalWorkspace
 
 
@@ -35,15 +36,17 @@ _ATTACHMENT_OPERATIONS = {
 _LOGGER = logging.getLogger(__name__)
 
 
-def _public(account: Account, *, include_email=False) -> dict:
+def _public(account: Account, *, include_email=False, include_profile=False) -> dict:
     result = {"username": account.username, "role": account.role}
     if include_email:
         result["email"] = account.email
+    if include_profile:
+        result.update(displayName=account.display_name, avatarPng=encode_avatar(account.avatar_png))
     return result
 
 
 class _AttemptLimit:
-    """! Limit pre-authentication requests per address within a rolling minute."""
+    """! Limit requests per address or authenticated user within a rolling minute."""
 
     def __init__(self, operation, code):
         self._message = f"Too many {operation} attempts. Try again in one minute."
@@ -51,15 +54,15 @@ class _AttemptLimit:
         self._attempts = {}
         self._lock = threading.Lock()
 
-    def check(self, ip: str) -> None:
+    def check(self, key: str) -> None:
         now = monotonic()
         with self._lock:
             self._attempts = {
                 address: attempts for address, attempts in self._attempts.items() if attempts[-1] > now - 60
             }
-            if ip not in self._attempts and len(self._attempts) >= 512:
+            if key not in self._attempts and len(self._attempts) >= 512:
                 raise WorkspaceError(self._message, code=self._code, status=429)
-            attempts = self._attempts.setdefault(ip, deque())
+            attempts = self._attempts.setdefault(key, deque())
             while attempts and attempts[0] <= now - 60:
                 attempts.popleft()
             if len(attempts) >= 8:
@@ -74,17 +77,17 @@ class _Sessions:
         self._tokens = {}
         self._lock = threading.Lock()
 
-    def add(self, account: Account) -> str:
+    def add(self, workspace: LocalWorkspace) -> str:
         now = monotonic()
         with self._lock:
             self._tokens = {token: session for token, session in self._tokens.items() if session[0] > now}
             if len(self._tokens) >= _MAX_SESSIONS:
                 raise WorkspaceError("Too many active sessions. Sign out from another computer and retry.", code="session_limit", status=503)
             token = secrets.token_urlsafe(32)
-            self._tokens[token] = (now + _SESSION_SECONDS, account)
+            self._tokens[token] = (now + _SESSION_SECONDS, workspace)
             return token
 
-    def get(self, token: str) -> Account:
+    def get(self, token: str) -> LocalWorkspace:
         with self._lock:
             session = self._tokens.get(token)
             if session is None or session[0] <= monotonic():
@@ -202,6 +205,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
         limit = _FILE_REQUEST_LIMIT if self.path == "/attachments/add" else _ACTION_LIMIT
         if self.path in _RESET_ROUTES:
             limit = 4 * 1024
+        elif self.path == "/profile/save":
+            limit = MAX_AVATAR_TEXT + 16 * 1024
         if size > limit:
             raise WorkspaceError("The request exceeds the file or workspace request limit.", code="payload_too_large", status=413)
         return size
@@ -303,6 +308,7 @@ class LanWorkspaceHost:
         self._sessions = _Sessions()
         self._login_attempts = _AttemptLimit("sign-in", "login_limit")
         self._reset_attempts = _AttemptLimit("password recovery", "recovery_limit")
+        self._profile_attempts = _AttemptLimit("profile update", "profile_limit")
         self.fingerprint = ""
         self.discovery_warning = ""
 
@@ -367,11 +373,14 @@ class LanWorkspaceHost:
         self._sessions = _Sessions()
         self._login_attempts = _AttemptLimit("sign-in", "login_limit")
         self._reset_attempts = _AttemptLimit("password recovery", "recovery_limit")
+        self._profile_attempts = _AttemptLimit("profile update", "profile_limit")
 
     def _login(self, address, payload):
         self._login_attempts.check(address)
         actor = self._accounts.authenticate(payload.get("username"), payload.get("password"))
-        return {"token": self._sessions.add(actor), "account": _public(actor)}
+        # Requests for one token share its session lock and refreshed identity.
+        workspace = LocalWorkspace(self._repository, self._accounts, actor, self._attachment_service)
+        return {"token": self._sessions.add(workspace), "account": _public(actor, include_profile=True)}
 
     def _recover(self, address, route, payload):
         recovery = self._password_recovery
@@ -388,10 +397,24 @@ class LanWorkspaceHost:
             recovery.reset(username, email, payload.get("code"), payload.get("password"))
 
     def _workspace_for(self, token) -> LocalWorkspace:
-        actor = self._accounts.resolve(self._sessions.get(token))
-        return LocalWorkspace(self._repository, self._accounts, actor, self._attachment_service)
+        workspace = self._sessions.get(token)
+        authorize(workspace.account.role, "read")
+        return workspace
 
     def _dispatch(self, workspace, token, route, payload):
+        if route == "/profile":
+            return _public(workspace.read_profile(), include_email=True, include_profile=True)
+        if route == "/profile/save":
+            if payload.keys() - {"displayName", "email", "avatarPng", "currentPassword", "newPassword"}:
+                raise WorkspaceError("Unexpected profile field.")
+            self._profile_attempts.check(workspace.account.username)
+            photo = payload.get("avatarPng")
+            account = workspace.save_profile(
+                display_name=payload.get("displayName"), email=payload.get("email"),
+                avatar_png=None if photo is None else decode_avatar(photo),
+                current_password=payload.get("currentPassword", ""), new_password=payload.get("newPassword"),
+            )
+            return _public(account, include_email=True, include_profile=True)
         if route == "/workspace":
             snapshot = workspace.read()
             return None if snapshot["revision"] == payload.get("since") else snapshot

@@ -13,3 +13,4 @@ desktop/.venv/
 __pycache__/
 *.local
 *.log
+*.flowpilot

@@ -93,6 +93,17 @@ QFrame#sidebar QPushButton#switchWorkspace {
 }
 QFrame#sidebar QPushButton#switchWorkspace:hover { background: #2b4f59; }
 QFrame#sidebar QPushButton#switchWorkspace:focus { border-color: #86d6c9; }
+QToolButton#profileSettings {
+    background: #213a4b; border-color: #406570; padding: 0;
+}
+QToolButton#profileSettings:hover { background: #2b4f59; }
+QToolButton#profileSettings:focus { border-color: #86d6c9; }
+QFrame#topbar QToolButton#profileAvatar {
+    background: transparent; border: 1px solid transparent; border-radius: 20px; padding: 0;
+}
+QFrame#topbar QToolButton#profileAvatar:hover, QFrame#topbar QToolButton#profileAvatar:focus {
+    border-color: $accent;
+}
 QFrame#offlineTools QPushButton:checked { color: palette(link); background: palette(highlight); }
 QPushButton#searchButton { text-align: left; color: $muted; background: palette(alternate-base); }
 QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDateEdit {

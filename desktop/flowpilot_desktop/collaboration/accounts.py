@@ -13,6 +13,7 @@ from ..core.errors import WorkspaceError
 from ..core.json_file import write_json_atomically
 from ..core.mailbox import mailbox
 from ..core.repository import _acquire_lock, _release_lock
+from .profile import MAX_AVATAR_TEXT, decode_avatar, display_name_text, encode_avatar, normalized_avatar
 from .recovery import (
     ACCOUNT_REQUEST_LIMIT, CODE_ATTEMPT_LIMIT, CODE_LIFETIME_SECONDS, REQUEST_COOLDOWN_SECONDS,
     WORKSPACE_REQUEST_LIMIT, _code_digest, _invalid_code, _new_code, _recent_requests,
@@ -36,6 +37,8 @@ class Account:
     role: str
     _stamp: str = field(default="", repr=False, compare=False)
     email: str = field(default="", repr=False, compare=False)
+    display_name: str = field(default="", repr=False, compare=False)
+    avatar_png: bytes = field(default=b"", repr=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -93,7 +96,18 @@ def _recovery_email(value: object) -> str:
 
 
 def _account(username: str, record: dict) -> Account:
-    return Account(username, record["role"], record["stamp"], record.get("email", ""))
+    return Account(username, record["role"], record["stamp"], record.get("email", ""),
+                   record.get("displayName", ""), decode_avatar(record.get("avatarPng", "")))
+
+
+def _verify_current_password(record: dict, value: str) -> bytes:
+    try:
+        secret = _password(value)
+    except WorkspaceError:
+        secret = None
+    if secret is None or not hmac.compare_digest(record["hash"], _password_hash(secret, record["salt"])):
+        raise WorkspaceError("Enter the correct current password.", code="invalid_current_password", status=403)
+    return secret
 
 
 def _recovery_account(records: dict, username: str, email: str) -> tuple[str, dict] | None:
@@ -157,6 +171,9 @@ class AccountStore:
                 email = record.get("email", "")
                 if _recovery_email(email) != email or ("recovery" in record and not _valid_reset(record["recovery"])):
                     raise ValueError("Invalid recovery settings")
+                display, photo = record.get("displayName", ""), record.get("avatarPng", "")
+                if display_name_text(display) != display or not isinstance(photo, str) or len(photo) > MAX_AVATAR_TEXT:
+                    raise ValueError("Invalid profile settings")
             if not any(record["role"] == "admin" for record in records.values()):
                 raise ValueError("No account store administrator")
             return _AccountData(records, recovery_requests)
@@ -239,6 +256,51 @@ class AccountStore:
         """! Resolve the live account and invalidate sessions after account changes."""
         with self._locked_data() as data:
             return self._validated(data.records, actor)
+
+    def save_profile(self, actor: Account, *, display_name: str | None = None, email: str | None = None,
+                     avatar_png: bytes | None = None, current_password: str = "",
+                     new_password: str | None = None) -> Account:
+        """! Update only the authenticated user's profile in a single locked commit.
+
+        @param actor Authenticated identity. Its username and role cannot be edited here.
+        @param display_name Optional new display name. An empty string restores the username.
+        @param email Optional recovery mailbox. An empty string disables email recovery.
+        @param avatar_png Optional small PNG. Empty bytes remove the picture.
+        @param current_password Required for changes to the password or recovery mailbox.
+        @param new_password Optional replacement password.
+        @return A refreshed identity for the initiating session only.
+        """
+        if actor is None:
+            raise credentials_required()
+        updates = {}
+        if display_name is not None:
+            updates["displayName"] = display_name_text(display_name)
+        if avatar_png is not None:
+            updates["avatarPng"] = encode_avatar(normalized_avatar(avatar_png))
+        if email is not None:
+            updates["email"] = _recovery_email(email)
+        secret = None if new_password is None else _password(new_password)
+        with self._locked_data() as data:
+            live = self._validated(data.records, actor)
+            previous = data.records[live.username]
+            record = dict(previous)
+            if secret is not None or updates.get("email", live.email) != live.email:
+                current = _verify_current_password(previous, current_password)
+                if secret is not None:
+                    if hmac.compare_digest(current, secret):
+                        raise WorkspaceError("Choose a new password different from the current one.")
+                    record = self._changed_record(live.role, secret, previous)
+                else:
+                    _invalidate_code(record)
+            for key, value in updates.items():
+                if value:
+                    record[key] = value
+                else:
+                    record.pop(key, None)
+            if record != previous:
+                data.records[live.username] = record
+                self._write(data)
+            return _account(live.username, record)
 
     def list_accounts(self, actor: Account) -> list[Account]:
         """! List account names and roles for an authenticated administrator."""

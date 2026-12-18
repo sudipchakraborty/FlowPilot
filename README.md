@@ -4,6 +4,12 @@ FlowPilot is a native Python desktop workspace for planning and tracking project
 
 ## Run the desktop app on Windows
 
+On 64-bit Windows, open **FlowPilot-Setup.msi** to install FlowPilot for your Windows account. Launch **FlowPilot** from the desktop or Start menu. The standalone **FlowPilot.exe** also runs directly. Both packages include the Python and Qt runtime and work offline.
+
+On a new computer, create the first local administrator at sign-in. The packaged app stores workspaces under `%LOCALAPPDATA%\FlowPilot\data` so upgrades and uninstall leave your work in place. Use **File → Import workspace…** to bring over an existing workspace. When using a different local library, a shortcut can start `FlowPilot.exe --library "D:\Example\desktop-workspace.json"` and restore its last active selection. The home file must already exist.
+
+### Run from source or build a Windows package
+
 With Python 3.11–3.14 installed, run this command from the project folder in PowerShell.
 
 ```powershell
@@ -13,6 +19,8 @@ With Python 3.11–3.14 installed, run this command from the project folder in P
 The launcher installs the Qt and TLS dependencies into a project-local virtual environment on first use and opens FlowPilot in a native window. Once installed, the desktop app runs offline. For an offline first install, supply a directory of compatible dependencies with `-Wheelhouse D:\FlowPilotWheels`. Add `-Console` to see startup output, or use `-Python` to select a different installed interpreter.
 
 On first launch, FlowPilot copies `data/workspace.json` into `data/desktop-workspace.json` if a browser workspace exists. Otherwise, the desktop workspace starts empty. Changes made through the desktop and browser apps are saved to their own files after that copy. To start a separate desktop workspace, use `-Workspace` with a new JSON path. Use `-ImportFrom` with `-Workspace` to copy an existing snapshot to that new path.
+
+To build the standalone EXE and the MSI from source, use 64-bit Python 3.11–3.14 and .NET SDK 9 or newer on Windows x64. Run `.\Build-Desktop.ps1` from the repository root. The script installs its build tools locally, uses the version in `package.json` by default, and writes both files to `desktop\dist\`. It bundles the empty workspace template and the FlowPilot logo. Keep your working data and exports separate from the source files.
 
 ### Create and switch local workspaces
 
@@ -50,6 +58,13 @@ The original file stays in place. New workspaces live in separate folders under 
 
 Clients refresh from the running host about once per second. The host serializes saves and rejects an edit made against an older revision so two users cannot silently overwrite one another. The default ports are TCP `45318` for the pinned TLS session and UDP `45319` for IPv4 discovery. Direct IP works when broadcast discovery is unavailable. If Windows prompts for network access, allow FlowPilot on the private network used by the team. Keep the host application open while others work. Use **Switch workspace** to reconnect or open a local workspace.
 
+### Edit your profile
+
+Click the **gear** beside **Switch workspace** at the bottom left or the **profile picture** at the top right. Every signed-in user can edit their own profile for the current workspace, including viewers and LAN users. Administrators still manage roles in **Workspace settings → Collaboration**.
+
+- Choose a JPG or PNG and check the circular preview. FlowPilot saves a square copy up to 256 pixels wide. Remove the picture to display initials. Your display name can change independently of your sign-in name.
+- To update your recovery email or change your password, enter your current password. For a password change, select **Change password**, enter the new password twice and choose **Save changes**. Other sessions for this account expire. This session stays open and updates a matching saved sign-in on this computer.
+
 ### Remember sign-in and reset a password
 
 - Select **Remember sign-in** when signing in on Windows. FlowPilot fills the saved username and password for this local workspace or after you enter the matching LAN host fingerprint. Clear the checkbox to remove the saved sign-in from Windows Credential Manager.
@@ -71,10 +86,13 @@ When enabled, reminders go to the assignee's email or the fallback address after
 
 ### Transfer a desktop workspace
 
-1. Choose **File → Export** and save the JSON file on the source computer.
-2. On the destination, open the desktop workspace you want to restore into. Choose **File → Import**, browse to the export, and confirm replacement.
+1. Use **Switch workspace** to sign in to the workspace you want to transfer. Choose **File → Export workspace…** and check its name in the save dialog.
+2. Save a `.flowpilot` package to include attachments for current items, or select `.json` to save workspace data without files. Keep the export private. It can contain project details, comments, activity, assignee contact information and attached files.
+3. On the destination computer, sign in as a local administrator. Choose **File → Import workspace…**, open the package or JSON export, and set a name and a fresh administrator. **Import and make active** opens a separate local copy and keeps your original workspaces intact.
 
-The export contains the project hierarchy, items, comments, activity, workspace name, statuses, and assignees. Import restores the source theme, selected project, view, sidebar state, and filters. Before replacing the active workspace, FlowPilot saves a recovery export beside its workspace JSON. On the host, use **Support → Workspace information** to find that folder.
+Both formats transfer the project hierarchy, items, comments, activity, workspace name, statuses, assignees and display preferences. Accounts, profile photos, passwords, LAN identity and notification settings stay on the original host. Set up additional users and notifications separately.
+
+To restore a JSON export **over the active workspace**, use the separate **File → Replace active from JSON…** command as a local administrator. Check the destination name before confirming. FlowPilot first saves a recovery JSON beside the active file. See **Support → Workspace information** for its folder.
 
 Back up the matching `<workspace>.json.attachments/` folder along with its workspace JSON. Deleted items hide their attachments while retaining the files for recovery. Use **Remove** in the Attachments tab to remove an individual file. For a full host backup, preserve the `<workspace>.json.collaboration/` account and TLS identity folder and `<workspace>.json.notifications.sqlite3` notification settings and queue with the app closed. The portable JSON export carries workspace data and display preferences.
 

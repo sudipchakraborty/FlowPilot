@@ -9,11 +9,12 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFrame, QMessageBox, QPushButton, QToolButton
+from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QMessageBox, QPushButton, QToolButton
 
 from flowpilot_desktop.collaboration.accounts import AccountStore
 from flowpilot_desktop.connections import SignInDialog
 from flowpilot_desktop.create_workspace_dialog import CreateWorkspaceDialog
+from flowpilot_desktop.core.transfer import read_workspace_export
 from flowpilot_desktop.desktop_workspaces import DesktopWorkspaces
 from flowpilot_desktop.editor import ItemDialog
 from flowpilot_desktop.notifications import NotificationService
@@ -224,6 +225,70 @@ class DesktopWorkspaceTest(unittest.TestCase):
         self.modal(lambda: self.desktop.sign_in(self.home),
                    lambda dialog: self.login(dialog, "viewer password", "reader"))
         self.assertFalse(self.shortcut("createProjectShortcut", "Create project").isEnabled())
+        self.assertTrue(self.file_action("Export workspace…").isEnabled())
+        self.assertFalse(self.file_action("Import workspace…").isEnabled())
+        self.assertFalse(self.file_action("Replace active from JSON…").isEnabled())
+
+    def test_file_export_and_import_make_an_independent_copy_of_the_signed_in_workspace(self):
+        other, _ = self.library.create("Other", "administrator", "other password")
+        self.modal(lambda: self.desktop.sign_in(self.home), self.login)
+        window = self.desktop.window
+        window.open_project("second")
+        window._set_theme("dark")
+        attachment = window.attachments.add("peer", "spec.dxf", b"spec bytes")
+        protected = [self.home, account_file(self.home), other, account_file(other)]
+        before = [path.read_bytes() for path in protected]
+        archive = self.home.with_name("delivery.flowpilot")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(archive), "")) as select:
+            self.file_action("Export workspace…").trigger()
+        self.assertIn("Example", select.call_args.args[1])
+        self.assertIn("Example", select.call_args.args[2])
+        self.assertTrue(archive.is_file())
+
+        def import_copy(dialog):
+            self.assertIsInstance(dialog, CreateWorkspaceDialog)
+            self.assertEqual(dialog.windowTitle(), "Import workspace")
+            self.assertEqual(dialog.name.text(), "Example (copy)")
+            dialog.username.setText("newowner")
+            dialog.password.setText("copy password")
+            dialog.repeat.setText("copy password")
+            dialog.submit.click()
+            self.assertTrue(dialog.result(), dialog.feedback.text())
+
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(archive), "")):
+            self.modal(self.file_action("Import workspace…").trigger, lambda dialog: dialog.reject())
+            self.assertIs(self.desktop.window, window)
+            self.assertEqual(len(self.library.choices(self.home)), 2)
+            self.modal(self.file_action("Import workspace…").trigger, import_copy)
+        imported = self.desktop.window
+        self.assertNotIn(imported.workspace_path, protected)
+        self.assertEqual(imported.snapshot["workspace"]["name"], "Example (copy)")
+        self.assertEqual(imported.project_id, "second")
+        self.assertEqual(imported.theme, "dark")
+        self.assertEqual([a.username for a in imported.repository.list_accounts()], ["newowner"])
+        self.assertEqual(imported.attachments.download("peer", attachment["id"]), (attachment, b"spec bytes"))
+        self.assertEqual([path.read_bytes() for path in protected], before)
+        self.assertEqual(self.controller().active_path, imported.workspace_path)
+
+    def test_json_export_and_import_support_moving_a_named_workspace_and_protect_storage(self):
+        other, _ = self.library.create("North / West", "owner", "other password")
+        self.modal(lambda: self.desktop.sign_in(other), lambda dialog: self.login(dialog, "other password"))
+        window = self.desktop.window
+        original = self.home.read_bytes()
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.home), "")), \
+                patch.object(window, "_show_message") as warning:
+            self.file_action("Export workspace…").trigger()
+            warning.assert_called_once()
+        self.assertEqual(self.home.read_bytes(), original)
+        export = self.home.with_name("workspace-export.json")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(export), "")) as select:
+            self.file_action("Export workspace…").trigger()
+            self.assertNotIn("/", select.call_args.args[2])
+        self.assertEqual(read_workspace_export(export)[0], window.snapshot)
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(export), "")):
+            self.modal(self.file_action("Import workspace…").trigger, self.create)
+        self.assertEqual(self.desktop.window.snapshot["workspace"]["name"], "Design & Build")
+        self.assertEqual(self.home.read_bytes(), original)
 
     def test_toolbar_shortcuts_share_file_actions_and_fit_between_location_and_account(self):
         self.modal(lambda: self.desktop.sign_in(self.home), self.login)

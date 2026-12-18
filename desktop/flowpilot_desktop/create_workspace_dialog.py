@@ -14,21 +14,24 @@ class CreateWorkspaceDialog(QDialog):
         Its return value is available as `created` when the dialog is accepted.
     @param parent Optional owner of the dialog.
     @param username Suggested username for the new administrator.
+    @param import_name Optional destination name for an independent import.
+    @param summary Plain text describing an import and its source.
     """
 
-    def __init__(self, create, parent=None, *, username=""):
+    def __init__(self, create, parent=None, *, username="", import_name="", summary=""):
         super().__init__(parent)
         self._create = create
         self.created = None
-        self.setWindowTitle("Create workspace")
+        self.setWindowTitle("Import workspace" if import_name else "Create workspace")
         self.setMinimumWidth(470)
         form = QFormLayout(self)
-        help_text = text_label("Create an empty local workspace with its own administrator.", "muted")
+        help_text = text_label(summary or "Create an empty local workspace with its own administrator.", "muted")
         help_text.setWordWrap(True)
         form.addRow(help_text)
         self.name = QLineEdit()
         self.name.setAccessibleName("Workspace name")
         self.name.setMaxLength(80)
+        self.name.setText(import_name)
         form.addRow("Workspace name", self.name)
 
         form.addRow(text_label("Administrator", "strong"))
@@ -52,7 +55,7 @@ class CreateWorkspaceDialog(QDialog):
         self.feedback.setWordWrap(True)
         form.addRow(self.feedback)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        self.submit = button("Create and make active", primary=True)
+        self.submit = button("Import and make active" if import_name else "Create and make active", primary=True)
         buttons.addButton(self.submit, QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)

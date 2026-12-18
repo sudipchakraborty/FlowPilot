@@ -2,6 +2,7 @@
 
 import json
 import os
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, QStandardPaths, Qt, QTimer
@@ -22,10 +23,13 @@ from .editor.model import CHILD_KINDS
 from .menus import WorkspaceMenuBar
 from .offline.commands import parse_command
 from .offline.widget import OfflineTools
+from .profile_controls import AvatarButton, profile_gear
+from .profile_dialog import ProfileDialog
 from .selectors import filter_items, scoped_records
 from .theme import THEME_CHOICES, apply_theme
 from .views import WorkspaceViews
 from .views.projects_view import ProjectsView
+from .workspace_transfer import WorkspaceTransfer
 
 
 _PREFERENCES_KEY = "desktopPreferences"
@@ -42,15 +46,17 @@ class WorkspaceWindow(QMainWindow):
     @param switch_workspace Optional callback opening the workspace picker.
     @param sign_out Optional callback ending the current session and reopening sign-in.
     @param workspace_actions Optional provider of create_workspace, workspace_choices and make_active.
+    @param on_password_changed Optional handler for a saved sign-in at this destination.
     """
 
     def __init__(self, repository, *, icon=None, settings=None, protected_paths=(), notifications=None,
                  connection_settings=None, connection_label=None, switch_workspace=None, sign_out=None, workspace_actions=None,
-                 sync_ms=0, parent=None):
+                 sync_ms=0, on_password_changed=None, parent=None):
         super().__init__(parent)
         self.repository = repository
         self.snapshot = repository.read()
         self._signed_account = getattr(repository, "account", None)
+        self._password_changed = on_password_changed
         self._session_invalid = False
         self.notifications = notifications
         self.attachments = getattr(repository, "attachments", None)
@@ -157,6 +163,13 @@ class WorkspaceWindow(QMainWindow):
         search.setAccessibleName("Search workspace")
         search.clicked.connect(self.open_search)
         top.addWidget(search)
+        self.avatar_button = self.profile_button = None
+        if (self._signed_account is not None and callable(getattr(self.repository, "read_profile", None))
+                and callable(getattr(self.repository, "save_profile", None))):
+            self.avatar_button = AvatarButton(self.open_profile)
+            self.profile_button = profile_gear(self.open_profile)
+            top.addWidget(self.avatar_button)
+            self._set_profile(self._signed_account)
         main_layout.addWidget(topbar)
 
         page = QWidget()
@@ -258,6 +271,12 @@ class WorkspaceWindow(QMainWindow):
             commands.update(create_workspace=workspace_actions.create_workspace,
                             workspace_choices=workspace_actions.workspace_choices,
                             make_active=workspace_actions.make_active)
+            if hasattr(workspace_actions, "activate_import"):
+                self._transfer = WorkspaceTransfer(
+                    self, workspace_actions.library, workspace_actions.activate_import, workspace_actions._can_leave,
+                )
+                commands.update(export_workspace=self._transfer.export_workspace,
+                                import_workspace=self._transfer.import_workspace)
         choices = [*zip(self._view_names, labels), ("projects", "Projects")]
         self.workspace_menu = WorkspaceMenuBar(commands, choices, THEME_CHOICES, self)
         self.switch_button = None
@@ -266,6 +285,18 @@ class WorkspaceWindow(QMainWindow):
             self.switch_button = button(action.text().rstrip("…"), name="switchWorkspace")
             self.switch_button.setToolTip("Choose another workspace on this computer or join one on the LAN")
             self.switch_button.clicked.connect(action.trigger)
+        self.account_controls = None
+        if self.profile_button or self.switch_button:
+            self.account_controls = QWidget()
+            row = QHBoxLayout(self.account_controls)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            if self.profile_button:
+                row.addWidget(self.profile_button)
+            if self.switch_button:
+                row.addWidget(self.switch_button)
+            else:
+                row.addStretch()
         add_creation_shortcuts(self.creation_shortcuts, self.workspace_menu.create_workspace_action,
                                self.workspace_menu.create_project_action)
         self.workspace_menu.view_selected.connect(self._choose_view)
@@ -331,16 +362,17 @@ class WorkspaceWindow(QMainWindow):
         self._sync_menu_preferences()
 
     def _set_sidebar_visible(self, visible):
-        """! Keep the same switch button at the bottom left in either layout."""
+        """! Keep profile and workspace controls together in either layout."""
         self.sidebar.setVisible(visible)
         target = self.sidebar if visible else self.tools
-        if self.switch_button is None or self.switch_button.parentWidget() is target:
+        controls = self.account_controls
+        if controls is None or controls.parentWidget() is target:
             return
         if visible:
-            self.sidebar.layout().addWidget(self.switch_button)
+            self.sidebar.layout().addWidget(controls)
         else:
-            self.tools.prepend_control(self.switch_button)
-        self.switch_button.show()
+            self.tools.prepend_control(controls)
+        controls.show()
 
     def _toggle_sidebar(self):
         self._set_sidebar_visible(self.sidebar.isHidden())
@@ -349,7 +381,8 @@ class WorkspaceWindow(QMainWindow):
     def _refresh_connection(self):
         label = self._connection_label() if self._connection_label is not None else ""
         account = self._signed_account
-        user = f"{account.username} · {account.role.title()}" if account is not None else ""
+        name = getattr(account, "display_name", "") or getattr(account, "username", "")
+        user = f"{name} · {account.role.title()}" if account is not None else ""
         summary = " · ".join(filter(None, (self._connection_problem or label, user)))
         self.connection_badge.set_caption(summary, self._connection_problem or user)
         self.connection_badge.setVisible(bool(summary))
@@ -525,7 +558,8 @@ class WorkspaceWindow(QMainWindow):
         if not self._can_import:
             return
         revision = self.snapshot["revision"]
-        filename, _ = QFileDialog.getOpenFileName(self, "Import FlowPilot workspace", "", f"{_WORKSPACE_FILES};;All files (*)")
+        name = self.snapshot["workspace"]["name"]
+        filename, _ = QFileDialog.getOpenFileName(self, f"Replace {name} from JSON", "", f"{_WORKSPACE_FILES};;All files (*)")
         if not filename:
             return
         try:
@@ -536,8 +570,8 @@ class WorkspaceWindow(QMainWindow):
 
         buttons = QMessageBox.StandardButton
         confirmed = QMessageBox.question(
-            self, "Replace active workspace?",
-            "Import will replace all projects, work items, and settings in the active workspace. "
+            self, f"Replace {name}?",
+            f"Import will replace all projects, work items, and settings in “{escape(name)}”. "
             "FlowPilot will save a recovery copy first.",
             buttons.Yes | buttons.No, buttons.No,
         )
@@ -597,6 +631,8 @@ class WorkspaceWindow(QMainWindow):
             "FlowPilot quick start",
             "Use File → Create workspace to start with an empty workspace. "
             "Select Switch workspace at the bottom left or in File to sign in to another workspace.\n\n"
+            "Select the gear at the bottom left or your picture at the top right to edit your profile.\n\n"
+            "Use File → Export workspace to copy the active workspace and File → Import workspace to open a separate copy.\n\n"
             "Choose Projects in the sidebar. Click + to show children, or double-click a project to open its work. "
             "Use Create project to start a new project.\n\n"
             "Double-click a work item to open its details. Choose Add child Item to add work under it.\n\n"
@@ -718,6 +754,33 @@ class WorkspaceWindow(QMainWindow):
         dialog = SearchDialog(self.snapshot["items"], parent=self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_id is not None:
             self.open_item(dialog.selected_id)
+
+    def _set_profile(self, account):
+        self._signed_account = account
+        self.avatar_button.set_profile(account.display_name or account.username, account.avatar_png)
+        self._refresh_connection()
+
+    def open_profile(self):
+        """! Edit the signed-in user independently of workspace administration."""
+        if self._session_invalid or self.avatar_button is None:
+            return
+        try:
+            account = self.repository.read_profile()
+        except (OSError, ValueError, WorkspaceError) as error:
+            self._show_message("Unable to open profile", str(error), QMessageBox.Icon.Warning)
+            return
+        self._set_profile(account)
+        dialog = ProfileDialog(account, self.repository.save_profile,
+                               on_password_changed=self._password_changed, parent=self)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._set_profile(dialog.account)
+                self.statusBar().showMessage("Profile saved", 3500)
+                if dialog.remember_failed:
+                    self._show_message("Profile saved", "Windows could not update your saved sign-in. "
+                                       "Enter your new password next time.", QMessageBox.Icon.Warning)
+        finally:
+            dialog.deleteLater()
 
     def open_settings(self):
         """Show workspace, workflow and assignee settings."""

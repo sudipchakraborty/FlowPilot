@@ -79,24 +79,42 @@ class WorkspaceLibrary:
             choices.append((path, name))
         return sorted(choices, key=lambda pair: (pair[0] != selected, pair[1].casefold()))
 
-    def create(self, name: str, username: str, password: str, email: str = "") -> tuple[Path, Account]:
-        """! Publish a new workspace and its administrator together, without copying user data.
+    def available_name(self, suggestion: str) -> str:
+        """! Suggest a distinct, editable import name within the native input limit."""
+        names = {name.casefold() for name in self._names().values()}
+        suffix = ""
+        number = 1
+        while True:
+            encoded = suggestion.strip().encode("utf-16-le", errors="replace")
+            prefix = encoded[:2 * (80 - len(suffix))].decode("utf-16-le", errors="ignore").rstrip()
+            if (prefix + suffix).casefold() not in names:
+                return prefix + suffix
+            suffix = " (copy)" if number == 1 else f" (copy {number})"
+            number += 1
 
+    def create(self, name: str, username: str, password: str, email: str = "", *, source=None) -> tuple[Path, Account]:
+        """! Publish an empty or imported workspace and its new administrator together.
+
+        @param source Optional open WorkspacePackage supplying a snapshot and live attachments.
         @return Final workspace path and the newly authenticated administrator.
-        @throws WorkspaceError Invalid name, credentials or template.
+        @throws WorkspaceError Invalid name, credentials, template or imported data.
         """
         name = name.strip()
         if not name or not is_bounded_text(name, 80):
             raise WorkspaceError("Enter a workspace name of up to 80 characters.")
         if any(name.casefold() == other.casefold() for other in self._names().values()):
             raise WorkspaceError("A workspace with this name already exists. Choose a different name.")
-        with self.seed.open(encoding="utf-8-sig") as stream:
-            template = json.load(stream)
-        validate_snapshot(template)
-        snapshot = {
-            "version": 1, "revision": 0, "workspace": {"name": name},
-            "statuses": template["statuses"], "members": [], "items": [], "activity": [], "nextItemNumber": 1,
-        }
+        if source is None:
+            with self.seed.open(encoding="utf-8-sig") as stream:
+                template = json.load(stream)
+            validate_snapshot(template)
+            snapshot = {
+                "version": 1, "revision": 0, "workspace": {"name": name},
+                "statuses": template["statuses"], "members": [], "items": [], "activity": [], "nextItemNumber": 1,
+            }
+        else:
+            original = source.snapshot
+            snapshot = {**original, "workspace": {**original["workspace"], "name": name}}
         validate_snapshot(snapshot)
         self.directory.mkdir(parents=True, exist_ok=True)
         destination = self.directory / uuid4().hex
@@ -106,5 +124,7 @@ class WorkspaceLibrary:
             staged = Path(temporary) / "new" / "workspace.json"
             account = AccountStore(account_file(staged)).bootstrap(username, password, email)
             write_json_atomically(staged, snapshot)
+            if source is not None:
+                source.restore_attachments(staged)
             staged.parent.rename(destination)
         return destination / staged.name, account

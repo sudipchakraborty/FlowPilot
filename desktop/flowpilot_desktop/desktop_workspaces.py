@@ -171,6 +171,13 @@ class DesktopWorkspaces:
         except (OSError, ValueError, WorkspaceError) as error:
             QMessageBox.warning(self.window, "Unable to activate workspace", str(error))
 
+    def activate_import(self, path, account, preferences):
+        """! Activate a newly imported local workspace and apply its own display preferences."""
+        local = self._services(path)
+        self._activate(local.session(account), local)
+        self.window._restore_preferences(preferences)
+        self.window.statusBar().showMessage(f"Imported {self.window.snapshot['workspace']['name']} as a new workspace.", 8000)
+
     def make_active(self, path):
         """! Preselect a different local workspace from the Make active menu."""
         if path != self.window.workspace_path:
@@ -194,6 +201,15 @@ class DesktopWorkspaces:
         host = local.host() if local else None
         notifications = local.notifications if local else None
 
+        def update_remembered_password(username, password):
+            """! Preserve the user's opt-in without overwriting another account's entry."""
+            if self._remember is None or not self._remember.available:
+                return
+            scope = local.scope if local else f"lan:{workspace.fingerprint}"
+            saved = self._remember.load(scope)
+            if saved is not None and saved[0].casefold() == username.casefold():
+                self._remember.save(scope, username, password)
+
         def connection_label():
             if host is None:
                 return f"LAN · {workspace.host}:{workspace.port}"
@@ -211,7 +227,7 @@ class DesktopWorkspaces:
                 workspace, icon=self._icon, settings=settings, protected_paths=self._protected,
                 notifications=notifications, connection_settings=lambda: CollaborationPane(workspace, host),
                 connection_label=connection_label, switch_workspace=self.switch_workspace, sign_out=self._sign_out,
-                workspace_actions=self, sync_ms=950,
+                workspace_actions=self, sync_ms=950, on_password_changed=update_remembered_password,
             )
             window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             previous = self.window

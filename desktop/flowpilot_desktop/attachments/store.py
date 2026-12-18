@@ -38,6 +38,22 @@ def validate_attachment_name(name: object) -> str:
     return name
 
 
+def validated_metadata(record: object, max_bytes: int = MAX_ATTACHMENT_BYTES) -> dict:
+    """! Accept only portable attachment fields, including a safe record directory ID."""
+    if (not isinstance(record, dict) or not isinstance(record.get("id"), str)
+            or not _ATTACHMENT_ID.fullmatch(record["id"]) or type(record.get("size")) is not int
+            or not 0 <= record["size"] <= max_bytes):
+        raise WorkspaceError("Invalid attachment identifier or size.")
+    validate_attachment_name(record.get("name"))
+    try:
+        created = datetime.fromisoformat(record.get("createdAt", ""))
+        if created.utcoffset() != timezone.utc.utcoffset(None):
+            raise ValueError
+    except (ValueError, TypeError) as error:
+        raise WorkspaceError("Invalid attachment timestamp.") from error
+    return {key: record[key] for key in ("id", "size", "name", "createdAt")}
+
+
 def _missing(label: str) -> WorkspaceError:
     return WorkspaceError(f"{label} was not found.", code="not_found", status=404)
 
@@ -106,13 +122,9 @@ class AttachmentStore:
         try:
             with _check_link(directory / _RECORD_FILE).open(encoding="utf-8") as stream:
                 metadata = json.loads(stream.read(8193))
-            if (not isinstance(metadata, dict) or metadata.get("id") != directory.name
-                    or type(metadata.get("size")) is not int or not 0 <= metadata["size"] <= self.max_bytes):
+            metadata = validated_metadata(metadata, self.max_bytes)
+            if metadata["id"] != directory.name:
                 raise ValueError("Invalid attachment metadata")
-            validate_attachment_name(metadata.get("name"))
-            created = datetime.fromisoformat(metadata.get("createdAt", ""))
-            if created.utcoffset() != timezone.utc.utcoffset(None):
-                raise ValueError("Invalid attachment timestamp")
         except FileNotFoundError:
             raise
         except (OSError, ValueError, TypeError, WorkspaceError) as error:
@@ -153,6 +165,13 @@ class AttachmentStore:
             "id": uuid4().hex, "name": name, "size": len(content),
             "createdAt": datetime.now(timezone.utc).isoformat(),
         }
+        return self.restore(item_id, metadata, content)
+
+    def restore(self, item_id: str, metadata: dict, content: bytes) -> dict:
+        """! Write an immutable record, keeping its ID and UTC timestamp during import."""
+        metadata = validated_metadata(metadata, self.max_bytes)
+        if not isinstance(content, bytes) or len(content) != metadata["size"]:
+            raise WorkspaceError("The attachment content does not match its declared size.")
         staging = None
         try:
             directory = self._item_directory(item_id)
