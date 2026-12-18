@@ -62,7 +62,8 @@ Clients refresh from the running host about once per second. The host serializes
 
 Click the **gear** beside **Switch workspace** at the bottom left or the **profile picture** at the top right. Every signed-in user can edit their own profile for the current workspace, including viewers and LAN users. Administrators still manage roles in **Workspace settings → Collaboration**.
 
-- Choose a JPG or PNG and check the circular preview. FlowPilot saves a square copy up to 256 pixels wide. Remove the picture to display initials. Your display name can change independently of your sign-in name.
+- Select **Choose file…** for a JPG or PNG, or **Camera…** for a live preview. If several cameras are connected, select one above the preview. Click **Take photo** to stop the camera and review the shot. Choose **Retake** to try again or **Use photo** to return to the profile.
+- Check the circular preview, then select **Save changes**. Both photo sources use a centered square up to 256 pixels wide. Camera frames stay in memory. Only the cropped photo is saved to your workspace account. Canceling the camera keeps your previous selection. **Remove** restores your initials. You can edit your display name without changing your sign-in name.
 - To update your recovery email or change your password, enter your current password. For a password change, select **Change password**, enter the new password twice and choose **Save changes**. Other sessions for this account expire. This session stays open and updates a matching saved sign-in on this computer.
 
 ### Remember sign-in and reset a password

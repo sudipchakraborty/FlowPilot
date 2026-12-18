@@ -28,6 +28,18 @@ def profile_png(filename, side=256):
     image = reader.read()
     if image.isNull():
         raise ValueError("This photo could not be read. Choose another JPG or PNG.")
+    return profile_image_png(image, side)
+
+
+def profile_image_png(image: QImage, side=256) -> bytes:
+    """! Crop a decoded photo or camera frame to a metadata-free PNG in memory.
+
+    @param image Oriented source pixels. The caller retains the original image.
+    @param side Maximum side length of the centered square in pixels.
+    @return PNG bytes suitable for the profile preview and account store.
+    """
+    if image.isNull():
+        raise ValueError("The photo is empty. Try taking another picture.")
     crop = min(image.width(), image.height())
     edge = min(side, crop)
     square = QImage(edge, edge, QImage.Format.Format_ARGB32)

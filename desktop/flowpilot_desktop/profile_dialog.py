@@ -9,10 +9,11 @@ from PySide6.QtWidgets import (
 )
 
 from .background import BackgroundJob
+from .camera_capture import capture_photo
 from .collaboration.profile import MAX_AVATAR_SIDE, MAX_DISPLAY_NAME
 from .controls import button, text_label
 from .password_field import PasswordField
-from .profile_controls import avatar_pixmap, profile_png
+from .profile_controls import avatar_pixmap, profile_image_png, profile_png
 
 
 class ProfileDialog(QDialog):
@@ -52,13 +53,19 @@ class ProfileDialog(QDialog):
         title.setWordWrap(True)
         identity.addWidget(title)
         actions = QHBoxLayout()
-        self.choose = button("Choose photo…")
+        actions.setSpacing(8)
+        self.choose = button("Choose file…")
         self.choose.setToolTip("Choose a JPG or PNG up to 20 MB. The center square will be used.")
         self.choose.clicked.connect(self._pick_photo)
+        self.camera = button("Camera…")
+        self.camera.setAccessibleName("Take a profile photo with the camera")
+        self.camera.setToolTip("Open a live camera preview and take a photo.")
+        self.camera.clicked.connect(self._take_photo)
         self.remove = button("Remove")
         self.remove.setAccessibleName("Remove profile photo")
         self.remove.clicked.connect(lambda: self._set_photo(b""))
         actions.addWidget(self.choose)
+        actions.addWidget(self.camera)
         actions.addWidget(self.remove)
         actions.addStretch()
         identity.addLayout(actions)
@@ -100,7 +107,7 @@ class ProfileDialog(QDialog):
         cancel.clicked.connect(self.reject)
         self.save = button("Save changes", primary=True)
         self.save.clicked.connect(self._submit)
-        for action in (cancel, self.choose, self.remove):
+        for action in (cancel, self.choose, self.camera, self.remove):
             action.setAutoDefault(False)
         self.save.setDefault(True)
         footer.addWidget(cancel)
@@ -149,6 +156,15 @@ class ProfileDialog(QDialog):
                 self._set_photo(profile_png(filename, MAX_AVATAR_SIDE))
             except (OSError, ValueError) as error:
                 self._error(str(error))
+
+    def _take_photo(self):
+        self.feedback.hide()
+        try:
+            image = capture_photo(self)
+            if image is not None:
+                self._set_photo(profile_image_png(image, MAX_AVATAR_SIDE))
+        except (RuntimeError, ValueError) as error:
+            self._error(str(error))
 
     def _set_photo(self, png):
         self._photo = png

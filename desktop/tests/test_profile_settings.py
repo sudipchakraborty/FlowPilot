@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
 
@@ -145,6 +145,72 @@ class ProfileSettingsTest(unittest.TestCase):
         self.open_settings(window.profile_button, lambda dialog: (dialog.remove.click(), self.submit(dialog)))
         self.assertFalse(window.repository.account.avatar_png)
         self.assertEqual(original, self.home.read_bytes())
+
+    def test_camera_preview_can_be_discarded_or_saved_with_the_same_crop_as_a_file(self):
+        window = self.activate(self.owner)
+        frame = QImage(640, 320, QImage.Format.Format_RGB32)
+        frame.fill(QColor("blue"))
+        with QPainter(frame) as painter:
+            painter.fillRect(160, 0, 320, 320, QColor("#dd4411"))
+        frame.setText("Author", "Private camera metadata")
+        photo = self.root / "same-frame.png"
+        self.assertTrue(frame.save(str(photo)))
+        expected = QImage.fromData(profile_png(photo), "PNG")
+        photo.unlink()
+
+        def preview(dialog):
+            self.assertTrue(dialog.camera.isVisible() and dialog.choose.isVisible())
+            self.assertFalse(dialog.save.isEnabled())
+            QTest.mouseClick(dialog.camera, Qt.LeftButton)
+            self.assertTrue(dialog.remove.isEnabled() and dialog.save.isEnabled())
+            image = dialog.preview.pixmap().toImage()
+            self.assertEqual(image.pixelColor(image.rect().center()).name(), "#dd4411")
+            self.assertFalse(window.repository.account.avatar_png)
+
+        def save(dialog):
+            preview(dialog)
+            self.submit(dialog)
+
+        with patch("flowpilot_desktop.profile_dialog.capture_photo", return_value=frame):
+            self.open_settings(window.profile_button, preview)  # Close the profile without saving.
+            self.assertFalse(window.repository.account.avatar_png)
+            self.open_settings(window.avatar_button, save)
+        fresh = self.accounts.authenticate("owner", "original password")
+        saved = QImage.fromData(fresh.avatar_png, "PNG")
+        self.assertEqual((saved.width(), saved.height()), (256, 256))
+        self.assertEqual(saved.pixelColor(1, 128).name(), "#dd4411")
+        self.assertEqual(saved.pixelColor(254, 128).name(), "#dd4411")
+        self.assertEqual(saved.textKeys(), [])
+        self.assertEqual(saved, expected)
+        avatar = window.avatar_button.icon().pixmap(32, 32).toImage()
+        self.assertEqual(avatar.pixelColor(avatar.rect().center()).name(), "#dd4411")
+
+    def test_cancelled_or_unavailable_camera_keeps_the_pending_file_photo(self):
+        window = self.activate(self.owner)
+        photo = self.root / "file-photo.png"
+        frame = QImage(80, 80, QImage.Format.Format_RGB32)
+        frame.fill(QColor("#118833"))
+        self.assertTrue(frame.save(str(photo)))
+
+        def edit(dialog):
+            with patch("flowpilot_desktop.profile_dialog.QFileDialog.getOpenFileName", return_value=(str(photo), "")):
+                dialog.choose.click()
+            preview = dialog.preview.pixmap().toImage()
+            dialog.camera.click()
+            self.assertFalse(dialog.feedback.isVisible())
+            self.assertEqual(dialog.preview.pixmap().toImage(), preview)
+            for _ in range(2):
+                dialog.camera.click()
+                self.assertTrue(dialog.feedback.isVisible() and dialog.feedback.text())
+                self.assertEqual(dialog.preview.pixmap().toImage(), preview)
+                self.assertTrue(dialog.choose.isEnabled())
+            self.submit(dialog)
+
+        with patch("flowpilot_desktop.profile_dialog.capture_photo",
+                   side_effect=[None, RuntimeError("No camera"), QImage()]):
+            self.open_settings(window.profile_button, edit)
+        saved = QImage.fromData(window.repository.account.avatar_png, "PNG")
+        self.assertEqual(saved.pixelColor(saved.rect().center()).name(), "#118833")
 
     def test_jpeg_is_centered_and_carries_no_source_metadata(self):
         photo = self.root / "portrait.jpg"
