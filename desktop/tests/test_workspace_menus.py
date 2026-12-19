@@ -14,6 +14,7 @@ from flowpilot_desktop.app import WorkspaceWindow
 from flowpilot_desktop.core import JsonWorkspaceRepository, apply_action
 from flowpilot_desktop.dialogs import WorkspaceSettingsDialog
 from flowpilot_desktop.views.list_view import ListView
+from flowpilot_desktop.views.projects_view import ProjectsView
 from tests.test_core import seed_data, work_item
 
 
@@ -447,6 +448,35 @@ class WorkspaceMenuTest(unittest.TestCase):
                 self.assertTrue(tree.visualItemRect(self.project_row(tree, "New subproject")).isValid())
                 self.assertEqual(self.project_row(tree, "Nested").parent(), self.project_row(tree, "Epic"))
                 window.close()
+
+    def test_deep_plus_remains_reachable_in_narrow_trees(self):
+        items = [work_item(f"level {i}", f"FP-{i+1}", "project", f"level {i-1}" if i else None)
+                 for i in range(22)]
+        by_id = {item["id"]: item for item in items}
+        listing = ListView()
+        projects = ProjectsView()
+        for view, tree, width in ((listing, listing.tree, 850), (projects, projects.project_list, 330)):
+            with self.subTest(view=tree.accessibleName()):
+                self.addCleanup(view.close)
+                view.resize(width, 500)
+                if view is listing:
+                    view.refresh(items, by_id, {}, {})
+                else:
+                    view.refresh(items, by_id)
+                view.show()
+                tree.expandAll()
+                last = self.project_row(tree, "Level 21")
+                tree.scrollToItem(last)
+                self.app.processEvents()
+                bar = tree.horizontalScrollBar()
+                self.assertGreater(bar.maximum(), 0)
+                bar.setValue(bar.maximum())
+                point = self.add_point(tree, "Level 21")
+                self.assertTrue(tree.viewport().rect().contains(point))
+                requests = []
+                view.item_child_requested.connect(requests.append)
+                QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
+                self.assertEqual(requests, ["level 21"])
 
     def test_list_context_move_down_reorders_work_under_the_same_parent(self):
         snapshot = seed_data()
