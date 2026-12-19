@@ -61,6 +61,7 @@ class UpdateController(QObject):
         self._arguments = list(arguments)
         self._can_leave = can_leave
         self._window = self._action = self._dialog = None
+        self._activity = None
         self._startup = True
         self._manual = False
         self._pending = None
@@ -73,10 +74,13 @@ class UpdateController(QObject):
         self._install.finished.connect(self._prepared)
         self._detached = Event()
 
-    def attach(self, window, help_menu):
+    def attach(self, window, help_menu, *, activity=None):
         """! Bind the Help command and defer the first check until the workspace is visible."""
         self.detach()
         self._window = window
+        self._activity = activity
+        if activity and self._check.running:
+            activity(_CHECKING)
         window.destroyed.connect(self._forget)
         self._action = help_menu.addAction("Check for updates…")
         self._action.triggered.connect(self._request)
@@ -87,6 +91,8 @@ class UpdateController(QObject):
     def detach(self):
         """! Release a workspace without restarting an in-flight application check."""
         if self._window is not None:
+            if self._activity:
+                self._activity("")
             self._window.destroyed.disconnect(self._forget)
             self._window.removeEventFilter(self)
             self._action.setEnabled(False)
@@ -99,6 +105,7 @@ class UpdateController(QObject):
     def _forget(self):
         self._timer.stop()
         self._detached.set()
+        self._activity = None
         self._window = self._action = self._dialog = None
 
     def eventFilter(self, watched, event):
@@ -143,14 +150,18 @@ class UpdateController(QObject):
     def _start_check(self, *, manual):
         self._manual = manual
         self._action.setEnabled(False)
-        if manual:
-            self._window.statusBar().showMessage(_CHECKING, 8000)
+        if self._activity:
+            self._activity(_CHECKING)
+        else:
+            self._window.statusBar().showMessage(_CHECKING)
         self._check.start(check_update, VERSION)
 
     def _checked(self, release, error):
         if self._action is not None:
             self._action.setEnabled(True)
-            if self._manual and self._window.statusBar().currentMessage() == _CHECKING:
+            if self._activity:
+                self._activity("")
+            elif self._window.statusBar().currentMessage() == _CHECKING:
                 self._window.statusBar().clearMessage()
         if release or self._manual:
             self._pending = release, error

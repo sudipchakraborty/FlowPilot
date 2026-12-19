@@ -218,10 +218,11 @@ class CommentHistory(QListWidget):
                     text = line.rstrip('\r')
                     row = QListWidgetItem()
                     flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                    if text.strip():
+                        row.setData(Qt.ItemDataRole.UserRole, (comment_id, index))
                     if checked is not None:
                         text = text[len(CHECKED):]
                         row.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-                        row.setData(Qt.ItemDataRole.UserRole, (comment_id, index))
                         self._strike(row, checked)
                         if self._save_check is not None:
                             flags |= Qt.ItemFlag.ItemIsUserCheckable
@@ -243,7 +244,7 @@ class CommentHistory(QListWidget):
 
     def _changed(self, row):
         location = row.data(Qt.ItemDataRole.UserRole)
-        if location is None or self._save_check is None:
+        if location is None or self._save_check is None or not row.flags() & Qt.ItemFlag.ItemIsUserCheckable:
             return
         checked = row.checkState() == Qt.CheckState.Checked
         with QSignalBlocker(self):

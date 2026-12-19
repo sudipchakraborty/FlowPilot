@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLineEdit
 from flowpilot_desktop.app import WorkspaceWindow
 from flowpilot_desktop.core import JsonWorkspaceRepository, apply_action
 from flowpilot_desktop.dialogs import WorkspaceSettingsDialog
+from flowpilot_desktop.views.list_view import ListView
 from tests.test_core import seed_data, work_item
 
 
@@ -69,6 +70,10 @@ class WorkspaceMenuTest(unittest.TestCase):
         rows = tree.findItems(title, Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchRecursive, 0)
         self.assertEqual(len(rows), 1)
         return rows[0]
+
+    def branch_point(self, tree, title):
+        rect = tree.visualItemRect(self.project_row(tree, title))
+        return QPoint(rect.left() - tree.indentation() // 2, rect.center().y())
 
     def tree_context_action(self, tree, title, command):
         point = tree.visualItemRect(self.project_row(tree, title)).center()
@@ -193,8 +198,7 @@ class WorkspaceMenuTest(unittest.TestCase):
         first = projects.topLevelItem(0)
         self.assertEqual(first.text(0), "First")
         self.assertTrue(first.icon(0).isNull())
-        rect = projects.visualItemRect(first)
-        branch = QPoint(rect.left() - projects.indentation() // 2, rect.center().y())
+        branch = self.branch_point(projects, "First")
         QTest.mouseClick(projects.viewport(), Qt.MouseButton.LeftButton, pos=branch)
         self.assertTrue(first.isExpanded())
         self.assertTrue(projects.visualItemRect(self.project_row(projects, "Epic")).isValid())
@@ -313,6 +317,72 @@ class WorkspaceMenuTest(unittest.TestCase):
         roots = [item["id"] for item in saved["items"] if item["parentId"] is None]
         self.assertEqual(roots, ["first", "second", "third", "standalone"])
         self.assertEqual(next(item["parentId"] for item in saved["items"] if item["id"] == "peer"), "second")
+
+    def test_list_plus_creates_a_child_under_the_clicked_leaf_and_reveals_it(self):
+        window = self.window("list-child")
+        window.show()
+        window.open_project("first")
+        tree = window.views.list_view.tree
+        self.app.processEvents()
+        tree.setCurrentItem(tree.topLevelItem(0))
+        fixed_parents = []
+
+        def save_child():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, QDialog):
+                try:
+                    fixed_parents.append(dialog.fields.parent_selector is None)
+                    dialog.fields.title.setText("Follow-up")
+                    dialog.save_button.click()
+                finally:
+                    if dialog.isVisible():
+                        dialog.done(QDialog.DialogCode.Rejected)
+
+        timer = QTimer(window)
+        timer.setSingleShot(True)
+        timer.timeout.connect(save_child)
+        timer.start(0)
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=self.branch_point(tree, "Nested"))
+        timer.stop()
+        self.assertEqual(fixed_parents, [True])
+        child, = [item for item in window.repository.read()["items"] if item["title"] == "Follow-up"]
+        self.assertEqual((child["parentId"], child["kind"]), ("nested", "subtask"))
+        self.assertTrue(self.project_row(tree, "Nested").isExpanded())
+        self.assertTrue(tree.visualItemRect(self.project_row(tree, "Follow-up")).isValid())
+
+    def test_list_plus_only_acts_on_editable_leaves_and_preserves_branch_clicks(self):
+        view = ListView()
+        self.addCleanup(view.close)
+        items = [*seed_data()["items"], work_item("empty", "FP-6", "project")]
+        by_id = {item["id"]: item for item in items}
+        view.refresh(items, by_id, {}, {})
+        view.resize(1000, 400)
+        view.show()
+        self.app.processEvents()
+        tree = view.tree
+        requests = []
+        view.item_child_requested.connect(requests.append)
+
+        def click(title):
+            QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=self.branch_point(tree, title))
+
+        plus = self.branch_point(tree, "Empty")
+        label = tree.visualItemRect(self.project_row(tree, "Empty")).center()
+        QTest.mousePress(tree.viewport(), Qt.MouseButton.LeftButton, pos=plus)
+        QTest.mouseRelease(tree.viewport(), Qt.MouseButton.LeftButton, pos=label)
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=label)
+        self.assertEqual(requests, [])
+        click("Empty")
+        self.assertEqual(requests, ["empty"])
+        click("First")
+        self.assertFalse(self.project_row(tree, "First").isExpanded())
+        click("First")
+        self.assertTrue(self.project_row(tree, "First").isExpanded())
+        view.refresh([by_id["first"], by_id["empty"]], by_id, {}, {})
+        click("First")  # Its children are hidden by the filter.
+        view.set_editable(False)
+        click("Empty")
+        self.assertEqual(requests, ["empty"])
 
     def test_list_context_move_down_reorders_work_under_the_same_parent(self):
         snapshot = seed_data()

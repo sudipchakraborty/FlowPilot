@@ -137,6 +137,75 @@ class ProjectSyncUiTests(unittest.TestCase):
         self.remote.fetch(self.remote.latest, project)
         self.assertEqual(digest_package(project), c.engine.snapshot.capture(self.path.with_suffix(".local")))
 
+    def test_visible_close_reports_inflight_upload_and_waits_for_the_final_edit_once(self):
+        entered, resume = threading.Event(), threading.Event()
+        push = self.remote.push
+
+        def blocked(*args):
+            entered.set()
+            self.assertTrue(resume.wait(timeout=5))
+            return push(*args)
+
+        self.remote.push = blocked
+        c = self.controller()
+        self.addCleanup(resume.set)
+        self.assertFalse(c.begin_close())  # No sync configured.
+        messages, results = [], []
+        c.progress_changed.connect(messages.append)
+        c.close_ready.connect(results.append)
+        with patch.object(self.remote, "head", wraps=self.remote.head) as head:
+            c.configure(self.config)
+            self.assertTrue(entered.wait(timeout=5))
+            c._progress()
+            self.assertIn("Uploading", messages[-1])
+            self.window.snapshot["workspace"]["name"] = "Last change before close"
+            self.path.write_text(json.dumps(self.window.snapshot), encoding="utf-8")
+            self.assertTrue(c.begin_close())
+            self.assertTrue(c.begin_close())
+            self.assertFalse(c.timer.isActive())
+            self.assertTrue(c.poll.isActive())
+            self.assertFalse(c.settings_action.isEnabled())
+            self.assertFalse(c.check.isEnabled())
+            self.assertFalse(c.status.isEnabled())
+            self.assertTrue(c.busy)
+            self.assertEqual(results, [])
+            resume.set()
+            self.finish(c)
+            self.assertEqual(results, [""])
+            self.assertEqual(self.remote.uploads, 2)
+            self.assertEqual(sum("Uploading" in message for message in messages), 2)
+            self.assertFalse(c.begin_close())
+            self.assertFalse(c.busy)
+            self.assertFalse(c.poll.isActive())
+            c.shutdown()
+            self.assertEqual(head.call_count, 2)
+
+    def test_close_reports_offline_retry_without_leaking_remote_details(self):
+        self.config.save(self.directory)
+        c = self.controller()
+        self.finish(c)
+        results = []
+        c.close_ready.connect(results.append)
+        with patch.object(self.remote, "head", side_effect=OSError("secret failure")):
+            self.assertTrue(c.begin_close())
+            self.finish(c)
+        self.assertEqual(len(results), 1)
+        self.assertIn("retry", results[0].lower())
+        self.assertNotIn("secret", results[0])
+
+    def test_close_reports_conflict_without_overwriting_deleted_remote(self):
+        self.config.save(self.directory)
+        c = self.controller()
+        self.finish(c)
+        results = []
+        c.close_ready.connect(results.append)
+        self.remote.latest = None
+        self.assertTrue(c.begin_close())
+        self.finish(c)
+        self.assertEqual(len(results), 1)
+        self.assertIn("conflict", results[0].lower())
+        self.assertIsNone(self.remote.latest)
+
     def test_vault_is_scoped_to_workspace_and_repo_and_falls_back_to_git(self):
         vault = Mock(available=True)
         one = GitHubCredentials(self.path, "owner/first", vault=vault)

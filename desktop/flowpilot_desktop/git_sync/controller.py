@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from queue import Empty, SimpleQueue
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QMessageBox, QToolButton
 
 from ..core import WorkspaceError
@@ -25,7 +25,7 @@ def _sync(engine, notify, **options):
         return None, "Sync failed. Check the local files, internet connection and GitHub access."
 
 
-class SyncController:
+class SyncController(QObject):
     """! Bind a single workspace to its status bar, Edit menu and background worker.
 
     @param window Local workspace window with live administrator authorization.
@@ -33,7 +33,11 @@ class SyncController:
     @param remote_factory Callable accepting repository, key and a credential provider.
     """
 
+    progress_changed = Signal(str)
+    close_ready = Signal(str)
+
     def __init__(self, window, *, directory=None, remote_factory=GitHubRemote):
+        super().__init__()
         self.window = window
         self.path = window.workspace_path
         self.directory = directory or state_directory(self.path)
@@ -41,10 +45,10 @@ class SyncController:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ProjectSync")
         self.messages = SimpleQueue()
         self.job = self.config = self.engine = self.conflict = self.dialog = None
-        self.closed = False
-        self.timer = QTimer()
+        self.closing = self.closed = False
+        self.timer = QTimer(self)
         self.timer.timeout.connect(self.start)
-        self.poll = QTimer()
+        self.poll = QTimer(self)
         self.poll.timeout.connect(self._progress)
         self.status = QToolButton(window)
         self.status.setObjectName("projectSyncStatus")
@@ -79,7 +83,7 @@ class SyncController:
             self._report("Sync off", "This workspace is stored locally on this computer.")
 
     def _authorize(self):
-        if self.closed or self.window.repository.account.role != "admin":
+        if self.closed or self.closing or self.window.repository.account.role != "admin":
             raise WorkspaceError("Ask a workspace administrator to manage project sync.")
 
     def configure(self, config, token="", forget=False):
@@ -104,6 +108,8 @@ class SyncController:
 
     def settings(self):
         """! Show settings without a background tick changing the decision under the user."""
+        if self.closed or self.closing:
+            return
         try:
             self._authorize()
         except WorkspaceError as error:
@@ -116,7 +122,7 @@ class SyncController:
         finally:
             self.dialog.deleteLater()
             self.dialog = None
-            if self.engine and not self.closed:
+            if self.engine and not self.closed and not self.closing:
                 self.timer.start(self.config.interval * 1000)
 
     def _report(self, text, detail=None):
@@ -125,46 +131,76 @@ class SyncController:
         self.status.setToolTip(self.detail)
         if self.dialog:
             self.dialog.refresh()
+        self.progress_changed.emit(text)
 
     def start(self, *, verify=False, resolution=None, reviewed=None):
         """! Ignore overlapping ticks. Any edit during a transfer is picked up next time."""
-        if self.closed or self.busy or not self.engine:
+        if self.closed or self.closing or self.busy or not self.engine:
             return
+        self._submit(verify=verify, resolution=resolution, reviewed=reviewed)
+
+    def _submit(self, **options):
+        queued = self.busy
         self.check.setEnabled(False)
-        self.job = self.executor.submit(_sync, self.engine, self.messages.put, verify=verify,
-                                        resolution=resolution, reviewed=reviewed)
-        self._report("Checking remote project file…")
+        self.job = self.executor.submit(_sync, self.engine, self.messages.put, **options)
         self.poll.start(100)
+        if not queued:
+            self._report("Starting project sync…")
+
+    def begin_close(self):
+        """! Return True while the window should stay open to show final sync progress.
+
+        The single worker finishes a running transfer first. Its messages stay in
+        order, while only the final comparison determines the close_ready result.
+        """
+        if self.closed or not self.engine:
+            return False
+        if not self.closing:
+            self.closing = True
+            self.timer.stop()
+            self.status.setEnabled(False)
+            self.settings_action.setEnabled(False)
+            self._submit()
+        return True
 
     def _progress(self):
         """! Only the GUI thread touches widgets. The workspace revision poll refreshes views."""
         if self.closed or not self.job:
             return
-        done = self.job.done()
+        job = self.job
+        done = job.done()
         while True:
             try:
                 self._report(self.messages.get_nowait())
             except Empty:
                 break
-        if not done:
+        if not done or self.closed or self.job is not job:
             return
         self.poll.stop()
-        result, error = self.job.result()
+        result, error = job.result()
         self.job = None
-        self.check.setEnabled(True)
+        final = self.closing
+        self.check.setEnabled(not final)
         self.conflict = result.conflict if result else None
+        warning = ""
         if error:
-            self._report("Sync pending · Retry", f"{error} Local work is saved. Retrying automatically.")
+            warning = "Project sync couldn’t finish. FlowPilot will retry when you reopen this workspace."
+            self._report("Sync pending · Retry", warning if final else
+                         f"{error} Local work is saved. Retrying automatically.")
         elif self.conflict:
             detail = ("Both versions have changes. Choose a version to keep or cancel to leave both intact."
                       if self.conflict.remote else "The remote project was deleted. Restore it from this PC or disable sync.")
+            warning = "Sync conflict. Your local work is saved. Review Project sync when you reopen this workspace."
             self._report("Sync conflict · Review", detail)
         else:
             label = {"uploaded": "Uploaded", "downloaded": "Downloaded"}.get(result.action, "Synced")
             self._report(f"{label} · {datetime.now():%H:%M}", "Project and attachments are in sync. Click for settings.")
+        if final:
+            self.shutdown()
+            self.close_ready.emit(warning)
 
     def shutdown(self):
-        """! Close the UI immediately. Queue one final comparison after any in-flight transfer.
+        """! End polling and queue a final comparison if the window didn't request one.
 
         Python waits for executor workers before exiting. If offline, the persisted common
         version is unchanged so the next launch detects any outstanding local edits.
@@ -174,6 +210,6 @@ class SyncController:
         self.closed = True
         self.timer.stop()
         self.poll.stop()
-        if self.engine:
+        if self.engine and not self.closing:
             self.executor.submit(_sync, self.engine, lambda _: None)
         self.executor.shutdown(wait=False)

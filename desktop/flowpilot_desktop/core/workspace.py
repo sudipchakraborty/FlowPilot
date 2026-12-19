@@ -6,7 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from .comment_text import MAX_COMMENT_UNITS, set_checkbox
+from .comment_text import MAX_COMMENT_UNITS, set_checkbox, take_line
 from .errors import WorkspaceError
 from .schema import (
     KINDS, MAX_SAFE_INTEGER, MEMBER_DETAIL_FIELDS, PRIORITIES, Snapshot,
@@ -241,6 +241,32 @@ def _set_comment_check(state: Snapshot, action: dict, now: str) -> None:
     _add_activity(state, now, "updated", item["title"], f"{verb} a checklist item on {item['key']}.", item["id"])
 
 
+def _move_comment_line(state: Snapshot, action: dict, now: str) -> None:
+    """Move a saved row into a project's comments in the same revision."""
+    items = state["items"]
+    source = _get_record(items, action.get("id"), "Work item")
+    target = _get_record(items, action.get("projectId"), "Destination project")
+    if target is source or target["kind"] != "project":
+        raise WorkspaceError("Choose a different project as the destination.")
+    comment = _get_record(source["comments"], action.get("commentId"), "Comment")
+    selected, remaining = take_line(comment["body"], action.get("line"))
+    if remaining.strip():
+        moved = deepcopy(comment)
+        moved["id"] = str(uuid4())
+        comment["body"] = remaining
+    else:
+        source["comments"].remove(comment)
+        moved = comment
+        if _find_record(target["comments"], moved["id"]):
+            moved["id"] = str(uuid4())
+    moved["body"] = selected
+    target["comments"].append(moved)
+    source["updatedAt"] = target["updatedAt"] = now
+    scopes = _project_ids(items, source["id"]) + _project_ids(items, target["id"])
+    detail = f"Moved a comment line from {source['title']} ({source['key']}) to {target['title']} ({target['key']})."
+    _add_activity(state, now, "moved", target["title"], detail, target["id"], list(dict.fromkeys(scopes)))
+
+
 def _update_workspace(state: Snapshot, action: dict, now: str) -> None:
     name = _read_text(action.get("name"), "Workspace name", 80)
     state["workspace"]["name"] = name
@@ -284,7 +310,7 @@ def _save_member(state: Snapshot, action: dict, now: str) -> None:
 _COMMANDS = {
     "createItem": _create_item, "updateItem": _update_item, "moveItem": _move_item,
     "deleteItem": _delete_item, "addComment": _add_comment, "setCommentCheck": _set_comment_check,
-    "updateWorkspace": _update_workspace,
+    "moveCommentLine": _move_comment_line, "updateWorkspace": _update_workspace,
     "saveStatus": _save_status, "saveMember": _save_member,
 }
 

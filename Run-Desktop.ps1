@@ -3,6 +3,7 @@ param(
     [string]$ImportFrom,
     [string]$Python = 'python',
     [switch]$Console,
+    [switch]$PrepareOnly,
     [string]$Wheelhouse
 )
 
@@ -32,6 +33,8 @@ if ($installedHash -ne $requirementsHash) {
     if ($LASTEXITCODE -ne 0) { throw 'Could not install the FlowPilot desktop dependencies.' }
     Set-Content -LiteralPath $installStamp -Value $requirementsHash -Encoding ascii
 }
+
+if ($PrepareOnly) { return }
 
 $priorWorkspace = $env:FLOWPILOT_DESKTOP_WORKSPACE
 $priorImport = $env:FLOWPILOT_DESKTOP_IMPORT_FROM

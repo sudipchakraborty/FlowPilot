@@ -4,7 +4,7 @@ from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
     QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -149,6 +149,9 @@ class ItemDialog(QDialog):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         self.comments = CommentHistory(self._save_check if self._can_edit else None)
+        if self._can_edit:
+            self.comments.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self.comments.customContextMenuRequested.connect(self._comment_menu)
         layout.addWidget(self.comments, 1)
         composer = CommentComposer()
         self.comment = composer.editor
@@ -263,6 +266,37 @@ class ItemDialog(QDialog):
             'type': 'setCommentCheck', 'id': self._item_id, 'commentId': comment_id,
             'line': line, 'checked': checked,
         })
+
+    def _comment_menu(self, point):
+        """Offer project destinations for the exact saved line under the pointer."""
+        row = self.comments.itemAt(point)
+        location = row.data(Qt.ItemDataRole.UserRole) if row is not None else None
+        if location is None or not self._can_edit:
+            return
+        self.comments.setCurrentItem(row)
+        menu = QMenu(self.comments)
+        projects = menu.addMenu('Move to project')
+        by_id = {item['id']: item for item in self.snapshot['items']}
+        for project in by_id.values():
+            if project['kind'] == 'project' and project['id'] != self._item_id:
+                label = f"{item_path(by_id, project['id'])}  ·  {project['key']}"
+                projects.addAction(label.replace('&', '&&')).setData(project['id'])
+        if projects.isEmpty():
+            projects.addAction('No other projects available').setEnabled(False)
+        projects.triggered.connect(lambda action: self._move_comment_line(*location, action.data()))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.comments.viewport().mapToGlobal(point))
+
+    def _move_comment_line(self, comment_id, line, project_id):
+        scroll = self.comments.verticalScrollBar()
+        previous = scroll.value()
+        if self._can_edit and self._write_action({
+            'type': 'moveCommentLine', 'id': self._item_id, 'commentId': comment_id,
+            'line': line, 'projectId': project_id,
+        }):
+            self._refresh_comments()
+            self.comments.doItemsLayout()  # Restore the scroll position after Qt has sized the new rows.
+            scroll.setValue(previous)
 
     def _navigate_parent(self):
         self._navigate(self._current_item()['parentId'])

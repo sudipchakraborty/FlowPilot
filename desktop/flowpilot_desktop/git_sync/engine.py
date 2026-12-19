@@ -115,9 +115,10 @@ class SyncEngine:
                 _release_lock(lock)
 
     def _compare(self, folder, notify, resolution, reviewed, verify):
-        notify("Checking remote project file…")
+        notify("Checking remote project…")
         base = self._base()
         head = self.remote.head()
+        notify("Checking local project and attachments…")
         stamp = self.snapshot.signature()
         if not verify and not resolution and base.get("signature") == stamp and base["head"] == head:
             return Outcome("current")
@@ -130,9 +131,10 @@ class SyncEngine:
             raise WorkspaceError("The project changed again. Check both versions before choosing.")
 
         if head is not None and (head != base.get("head") or resolution == "remote"):
-            notify("Downloading remote project file…")
+            notify("Downloading project and attachments…")
             incoming = folder / "remote.flowpilot"
             self.remote.fetch(head, incoming)
+            notify("Verifying downloaded project…")
             remote = digest_package(incoming)
             if local == remote:
                 return self._commit(local, head, stamp, "current")
@@ -142,7 +144,7 @@ class SyncEngine:
                 with open_workspace_package(outgoing) as package:
                     blank = not any(package.snapshot[k] for k in ("items", "members", "activity"))
             if resolution == "remote" or (not resolution and (local == base.get("digest") or blank)):
-                notify("Applying remote project file…")
+                notify("Applying downloaded project…")
                 self.snapshot.apply(incoming, expected_digest=local)
                 # Capture again next time. An edit may follow the swap immediately.
                 return self._commit(remote, head, None, "downloaded")
@@ -153,7 +155,7 @@ class SyncEngine:
         elif head and local == base.get("digest") and not resolution:
             return self._commit(local, head, stamp, "current")
 
-        notify("Updating remote project file…")
+        notify("Uploading project and attachments…")
         uploaded = self.remote.push(outgoing, head)
         # A later local edit remains dirty because we commit the pre-upload stamp.
         return self._commit(local, uploaded, stamp, "uploaded")

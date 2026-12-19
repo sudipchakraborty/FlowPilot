@@ -145,6 +145,8 @@ QTabBar::tab { background: palette(window); color: $muted; padding: 9px 17px; bo
 QTabBar::tab:selected { color: palette(link); border-bottom-color: $accent; }
 QTabBar::tab:hover { background: palette(light); }
 QStatusBar { color: $muted; background: palette(window); }
+QProgressBar { border: none; background: palette(mid); border-radius: 4px; }
+QProgressBar::chunk { background-color: palette(link); border-radius: 4px; }
 QDialog { background: palette(window); }
 QGroupBox { font-weight: 650; }
 """)

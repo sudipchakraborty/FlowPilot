@@ -5,13 +5,13 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QContextMenuEvent, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QToolButton
+from PySide6.QtWidgets import QApplication, QMenu, QToolButton
 
 from flowpilot_desktop.core import WorkspaceError, apply_action
 from flowpilot_desktop.editor import ItemDialog
-from tests.test_core import perform, seed_data
+from tests.test_core import perform, seed_data, work_item
 
 
 class CommentTests(unittest.TestCase):
@@ -135,6 +135,86 @@ class CommentTests(unittest.TestCase):
         matches = dialog.comments.findItems('Test latch', Qt.MatchFlag.MatchExactly)
         self.assertEqual(len(matches), 1)
         return matches[0]
+
+    def comment_menu(self, history, row):
+        point = history.visualItemRect(row).center()
+        viewport = history.viewport()
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, viewport.mapToGlobal(point))
+        self.app.sendEvent(viewport, event)
+        return self.app.activePopupWidget()
+
+    def destinations(self, history, row):
+        menu = self.comment_menu(history, row)
+        self.assertIsInstance(menu, QMenu)
+        move, = menu.actions()
+        self.assertEqual(move.text(), 'Move to project')
+        menu.setActiveAction(move)
+        QTest.keyClick(menu, Qt.Key.Key_Right)
+        projects = self.app.activePopupWidget()
+        self.assertIsInstance(projects, QMenu)
+        self.assertIs(projects.parentWidget(), menu)
+        return projects
+
+    def test_right_click_moves_only_the_chosen_row_and_keeps_drafts(self):
+        self.snapshot['items'].append(work_item('nested project', 'FP-6', 'project', 'second'))
+        self.snapshot = perform(self.snapshot, 'addComment', id='first',
+                                body='Review\n- [x] Test latch\n- [ ] Order parts')
+        dialog = self.open_comments()
+        history = dialog.comments
+        history.setCurrentRow(1)
+        dialog.comment.setPlainText('Keep this draft')
+        dialog.fields.title.setText('Unsaved title')
+        menu = self.destinations(history, self.checklist_row(dialog))
+        self.assertEqual([action.data() for action in menu.actions()], ['second', 'nested project'])
+        self.assertIn('Nested Project', menu.actions()[1].text())
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[1]).center())
+        self.assertEqual(self.snapshot['items'][-1]['comments'][0]['body'], '- [x] Test latch')
+        self.assertEqual(self.snapshot['items'][0]['comments'][0]['body'], 'Review\n- [ ] Order parts')
+        self.assertEqual(dialog.comment.toPlainText(), 'Keep this draft')
+        self.assertEqual(dialog.fields.title.text(), 'Unsaved title')
+        self.assertFalse(history.findItems('Test latch', Qt.MatchFlag.MatchExactly))
+        history.setCurrentRow(2)
+        QTest.keyClick(history, Qt.Key.Key_Space)
+        self.assertEqual(self.snapshot['items'][0]['comments'][0]['body'], 'Review\n- [x] Order parts')
+
+    def test_move_excludes_header_empty_lines_and_viewers_and_keeps_row_on_error(self):
+        def reject(action):
+            raise WorkspaceError('Workspace changed')
+
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='Text\n\n- [ ] Test latch')
+        viewer = self.open_comments(can_edit=False)
+        self.assertIsNone(self.comment_menu(viewer.comments, self.checklist_row(viewer)))
+        viewer.close()
+        dialog = self.open_comments(dispatch=reject)
+        history = dialog.comments
+        for index in (0, 2):
+            self.assertIsNone(self.comment_menu(history, history.item(index)))
+        menu = self.destinations(history, history.item(1))
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[0]).center())
+        self.assertEqual(dialog.feedback.text(), 'Workspace changed')
+        self.assertEqual(history.item(1).text(), 'Text')
+
+    def test_no_other_project_gives_no_enabled_destination(self):
+        self.snapshot = perform(self.snapshot, 'deleteItem', id='second')
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='- A bullet')
+        history = self.open_comments().comments
+        menu = self.destinations(history, history.item(1))
+        self.assertTrue(menu.actions())
+        self.assertFalse(any(action.isEnabled() for action in menu.actions()))
+        menu.parentWidget().close()
+
+    def test_moving_from_a_long_list_keeps_the_following_row_in_view(self):
+        body = '\n'.join(f'- [ ] Entry {number}' for number in range(100))
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body=body)
+        history = self.open_comments().comments
+        row = history.item(73)
+        history.scrollToItem(row, history.ScrollHint.PositionAtCenter)
+        self.app.processEvents()
+        menu = self.destinations(history, row)
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[0]).center())
+        self.app.processEvents()
+        self.assertEqual(history.item(73).text(), 'Entry 73')
+        self.assertTrue(history.viewport().rect().contains(history.visualItemRect(history.item(73)).center()))
 
     def test_check_saves_only_that_line_and_preserves_draft_and_viewer_read_only(self):
         body = 'Review\n- [ ] Test latch\n- [x] Order parts'

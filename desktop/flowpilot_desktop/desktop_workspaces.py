@@ -158,24 +158,33 @@ class DesktopWorkspaces:
             return None
         return local.session(local.accounts.resolve(replace(actor, username=login)))
 
-    def startup(self):
+    def startup(self, opening=None):
         """! Try the last saved sign-in before constructing any login controls."""
         try:
             if not self._selection_missing and not self._signing_out:
-                session = self._startup.resume(self.active_path, self._services, explicit=self._explicit_launch)
+                if opening:
+                    opening.set_stage("Checking your saved sign-in…")
+                session = self._startup.resume(
+                    self.active_path, self._services, explicit=self._explicit_launch,
+                    wait_for=opening.wait_for if opening else None,
+                )
                 if session is not None:
-                    self._activate(*session)
+                    self._activate(*session, opening=opening)
                     return True
         except (OSError, ValueError, WorkspaceError):
             # An unavailable host, changed account or invalid password requires
             # interaction. Do not retry a different saved identity automatically.
             pass
         self._startup.autofill = False
-        return self.sign_in(self.active_path)
+        return self.sign_in(self.active_path, opening=opening)
 
-    def sign_in(self, path):
+    def sign_in(self, path, *, opening=None):
         """! Keep any current window active until a new sign-in and read succeed."""
-        choices = self.library.choices(path)
+        if opening:
+            opening.set_stage("Finding available workspaces…")
+            choices = opening.wait_for(self.library.choices, path)
+        else:
+            choices = self.library.choices(path)
         switching = self.window is not None
         if switching:
             current = self.window.workspace_path
@@ -211,11 +220,13 @@ class DesktopWorkspaces:
         if unavailable or (not switching and self._selection_missing):
             dialog.local_feedback.setText("The last workspace is unavailable. Check the selection before signing in.")
         try:
+            if opening:
+                opening.hide()
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return False
             workspace = dialog.session
             self._activate(workspace, services[workspace.data_path] if isinstance(workspace, LocalWorkspace) else None,
-                           remembered=dialog.remembered)
+                           remembered=dialog.remembered, opening=opening)
             return True
         finally:
             dialog.deleteLater()
@@ -373,7 +384,7 @@ class DesktopWorkspaces:
         except (OSError, ValueError, WorkspaceError) as error:
             QMessageBox.warning(window, "Unable to refresh library", str(error))
 
-    def _activate(self, workspace, local, *, initial_theme="system", remembered=None):
+    def _activate(self, workspace, local, *, initial_theme="system", remembered=None, opening=None):
         host = local.host() if local else None
         notifications = local.notifications if local else None
 
@@ -403,12 +414,25 @@ class DesktopWorkspaces:
                 resources.callback(workspace.close)
             settings = self._settings_factory()
             settings.beginGroup("workspaces/" + _settings_key(local.key if local else workspace.fingerprint))
+            # The first read can create the home file that personal_choices needs.
+            if opening:
+                opening.set_stage("Reading workspace data…" if local else "Loading workspace data from the LAN host…")
+                snapshot = opening.wait_for(workspace.read)
+                if local:
+                    opening.set_stage("Loading your workspace list…")
+                    choices = opening.wait_for(self.library.personal_choices, workspace.data_path, workspace.account)
+                opening.set_stage("Preparing the workspace window…")
+                opening.repaint()
+            else:
+                snapshot = workspace.read()
+                if local:
+                    choices = self.library.personal_choices(workspace.data_path, workspace.account)
             window = WorkspaceWindow(
                 workspace, icon=self._icon, settings=settings, protected_paths=self._protected,
                 notifications=notifications, connection_settings=lambda: CollaborationPane(workspace, host),
                 connection_label=connection_label, switch_workspace=self.switch_workspace, sign_out=self._sign_out,
                 workspace_actions=self, sync_ms=950, on_password_changed=update_remembered_password,
-                initial_theme=initial_theme,
+                initial_theme=initial_theme, initial_snapshot=snapshot,
                 superuser=self.open_superuser if local and SuperuserService.available(
                     self.library, workspace.data_path, workspace.account) else None,
                 owner_mail_settings=(lambda: local.owner_mail_settings(workspace))
@@ -416,7 +440,7 @@ class DesktopWorkspaces:
             )
             if local:
                 window.sidebar.set_workspaces(
-                    self.library.personal_choices(workspace.data_path, workspace.account),
+                    choices,
                     self.make_active, window.workspace_menu.create_workspace_action.trigger,
                 )
             window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -429,11 +453,13 @@ class DesktopWorkspaces:
             self._resources = resources.pop_all()
             self.window, self._host = window, host
             window.show()
+            if opening:
+                opening.hide()
             if self._updates is not None:
                 if local:
-                    window.project_sync = SyncController(window)
+                    window.attach_project_sync(SyncController(window))
                     self._resources.callback(window.project_sync.shutdown)
-                self._updates.attach(window, window.workspace_menu.help_menu)
+                self._updates.attach(window, window.workspace_menu.help_menu, activity=window.activity.set_update)
                 self._resources.callback(self._updates.detach)
             if previous is not None:
                 previous.close()
@@ -446,9 +472,9 @@ class DesktopWorkspaces:
             self._selection_missing = False
             self._explicit_launch = False
 
-    def run(self, app):
+    def run(self, app, *, opening=None):
         """! Run the desktop event loop until exit, returning to sign-in after sign-out."""
-        if not self.startup():
+        if not self.startup(opening):
             return 0
         while True:
             self._signing_out = False

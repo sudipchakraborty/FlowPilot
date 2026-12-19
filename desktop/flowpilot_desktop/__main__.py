@@ -29,17 +29,14 @@ def _launch_options(argv):
     return args
 
 
-def main(argv=None):
+def main(argv=None, *, sync_source=False):
     """! Launch the application with the selected JSON workspace."""
     args = _launch_options(argv)
 
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    from .core import WorkspaceError
-    from .desktop_workspaces import DesktopWorkspaces
-    from .workspace_library import WorkspaceLibrary
-    from .remember_sign_in import RememberedSignIn
+    from .operation_progress import OperationProgress
     from .theme import apply_theme
 
     app = QApplication(["FlowPilot"])
@@ -50,15 +47,39 @@ def main(argv=None):
     icon = QIcon(str(root / "public" / "flowpilot.svg"))
     app.setWindowIcon(icon)
     apply_theme(app)
+    opening = OperationProgress(
+        "Opening FlowPilot", slow_message="Larger workspaces and slow connections can take longer.",
+    )
+    opening.set_stage("Loading desktop components…")
+    app.processEvents()
 
-    try:
+    source = None
+    if sync_source and not getattr(sys, "frozen", False):
+        from .source_sync import enabled
+        if enabled(root):
+            from .source_ui import SourceSession
+            source = SourceSession(root)
+            if not source.open(opening):
+                opening.hide()
+                return 0
+
+    from .core import WorkspaceError
+    from .desktop_workspaces import DesktopWorkspaces
+    from .workspace_library import WorkspaceLibrary
+    from .remember_sign_in import RememberedSignIn
+
+    def open_library():
         if args.library and not args.library.expanduser().is_file():
             raise ValueError(f"Cannot find the library's home workspace at {args.library}.")
         data_file, seed_file = workspace_paths(root, args.library or args.workspace, args.import_from)
-        library = WorkspaceLibrary(data_file, root / "data" / "seed.json")
+        return WorkspaceLibrary(data_file, root / "data" / "seed.json"), seed_file
+
+    try:
+        opening.set_stage("Opening the workspace library…")
+        library, seed_file = opening.wait_for(open_library)
         protected_dirs = {data_directory(root)}
         if args.library:
-            protected_dirs.add(data_file.parent)
+            protected_dirs.add(library.home.parent)
         desktop = DesktopWorkspaces(
             library, seed_file, icon=icon, remember=RememberedSignIn("FlowPilot"),
             launch_arguments=["--workspace" if args.workspace else "--library", str(library.home)],
@@ -67,11 +88,15 @@ def main(argv=None):
                 "seed.json", "workspace.json", "desktop-workspace.json", "desktop-workspace.json.lock",
             )),
         )
-        return desktop.run(app)
+        result = desktop.run(app, opening=opening)
+        if source is not None:
+            source.close()
+        return result
     except (OSError, ValueError, WorkspaceError) as error:
+        opening.hide()
         QMessageBox.critical(None, "Unable to open FlowPilot", str(error))
         return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sync_source=True))

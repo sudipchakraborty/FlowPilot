@@ -5,7 +5,7 @@ from html import escape
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QProgressBar,
     QPushButton, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -30,6 +30,42 @@ def button(text, *, primary=False, name=None):
     if name:
         control.setObjectName(name)
     return control
+
+
+class WorkspaceActivity(QFrame):
+    """Keep the opening project sync and software check visible independently."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("workspaceActivity")
+        self.setStyleSheet("QFrame#workspaceActivity { background: palette(highlight); }")
+        self._update = self._sync = ""
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(25, 8, 25, 8)
+        layout.setSpacing(14)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedSize(110, 8)
+        layout.addWidget(self.progress)
+        self.label = text_label()
+        self.label.setWordWrap(True)
+        layout.addWidget(self.label, 1)
+        self.hide()
+
+    def set_update(self, text):
+        self._update = text
+        self._refresh()
+
+    def set_sync(self, text):
+        self._sync = text
+        self._refresh()
+
+    def _refresh(self):
+        message = "    ·    ".join(filter(None, (self._sync, self._update)))
+        self.label.setText(message)
+        self.progress.setAccessibleName(message)
+        self.setVisible(bool(message))
 
 
 class ToolbarCaption(QLabel):

@@ -3,6 +3,7 @@
 import json
 import os
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 
 from .collaboration.lan_resume import lan_target, resume_lan
@@ -81,7 +82,7 @@ class StartupSession:
         self._save(route)
         self.autofill = bool(route)
 
-    def resume(self, path, services, *, explicit=False):
+    def resume(self, path, services, *, explicit=False, wait_for=None):
         """! Return a freshly authenticated (workspace, local services) pair or None.
 
         A missing or inaccessible destination never selects a different account. A
@@ -91,7 +92,11 @@ class StartupSession:
         self.autofill = False
         if self.vault is None or not self.vault.available:
             return None
-        route = self._read()
+        # Read QSettings on its owner thread before dispatching file or network work.
+        authenticate = partial(self._authenticate, path, services, self._read(), explicit)
+        return wait_for(authenticate) if wait_for else authenticate()
+
+    def _authenticate(self, path, services, route, explicit):
         key = self.library.identifier(path)
         if route is not None:
             if route.get("kind") == "lan" and not explicit:

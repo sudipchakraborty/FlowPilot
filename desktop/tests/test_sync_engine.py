@@ -62,9 +62,20 @@ class SyncEngineTests(unittest.TestCase):
     def test_upload_download_repeat_and_attachment_only_changes(self):
         progress = []
         self.assertEqual(self.a.run(progress.append).action, "uploaded")
-        self.assertIn("Updating remote project file…", progress)
-        self.assertEqual(self.b.run().action, "downloaded")
-        self.assertEqual(self.b.run().action, "current")
+        self.assertEqual(progress, [
+            "Checking remote project…", "Checking local project and attachments…",
+            "Uploading project and attachments…",
+        ])
+        progress.clear()
+        self.assertEqual(self.b.run(progress.append).action, "downloaded")
+        self.assertEqual(progress, [
+            "Checking remote project…", "Checking local project and attachments…",
+            "Downloading project and attachments…", "Verifying downloaded project…",
+            "Applying downloaded project…",
+        ])
+        progress.clear()
+        self.assertEqual(self.b.run(progress.append).action, "current")
+        self.assertFalse(any(text.startswith(("Uploading", "Downloading")) for text in progress))
         with patch.object(self.a.snapshot, "capture", side_effect=AssertionError("Unnecessary export")):
             self.assertEqual(self.a.run().action, "current")
         self.assertEqual(self.remote.uploads, 1)

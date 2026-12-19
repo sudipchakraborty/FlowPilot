@@ -20,7 +20,9 @@ The update feed is the public `desktop-updates` branch. Ordinary source commits 
 2. Use the current Windows user's GitHub sign-in through Git Credential Manager, or enter a fine-grained token with Contents read and write access to this repository. The optional token is saved in Windows Credential Manager. Select **Save and sync**.
 3. On another computer, open an empty local workspace and enter the same repository and key. FlowPilot downloads the existing project and attachments. Each computer keeps its own accounts, saved passwords, mail settings, display preferences and sync configuration. A LAN client continues to use its host.
 
-FlowPilot compares the active workspace on open, every minute by default, and when switching or closing. You can choose 10 seconds instead or use **Edit → Sync now**. The bottom status bar reports progress. Clicking the status opens the sync settings. Closing the window queues a final comparison behind any current upload. Keep the computer running until the process finishes. If you are offline, unsent changes stay on disk for the next check.
+FlowPilot compares the active workspace on open, every minute by default, and when switching or closing. You can choose 10 seconds instead or use **Edit → Sync now**. The bottom status bar reports progress. Clicking the status opens the sync settings.
+
+On startup, FlowPilot shows the current step while signing in and loading the workspace. A banner shows the initial project sync and any software update check while you work. When you close a synced workspace, FlowPilot finishes any current transfer and checks for final changes. Keep the computer running until the progress window closes. If sync fails, a notice explains when FlowPilot will retry. Offline edits stay on disk.
 
 When one copy changes, the other receives the complete workspace. If both copies change independently, an administrator can review the conflict and choose **Use local version** or **Use remote version**. There is no automatic merge. Cancel to leave both copies intact. Before applying a download FlowPilot retains the earlier JSON and attachment tree under `<workspace file>.sync-backups`. Backups are retained until removed. A remote deletion also requires a decision.
 
@@ -48,6 +50,28 @@ To publish an app update, increase the version in `package.json` and the lockfil
 .\desktop\.venv\Scripts\python.exe desktop\windows\publish_update.py --exe desktop\dist\FlowPilot.exe
 .\desktop\.venv\Scripts\python.exe desktop\windows\publish_update.py --exe desktop\dist\FlowPilot.exe --publish
 ```
+
+### Keep the source shortcuts on two Windows PCs up to date
+
+Use this only on development PCs. Enabling it automatically commits and **publishes saved code to public GitHub** on `sudipchakraborty/FlowPilot` → `main`. Check `git status` first. Keep credentials, private material and unfinished work outside the watched source or use a separate branch. A pattern check can catch some secrets, but cannot identify every sensitive value.
+
+On each PC, use a separate clone with `main` tracking `origin/main` at `https://github.com/sudipchakraborty/FlowPilot.git`. Configure your Git identity and GitHub write access. With FlowPilot closed, run these commands once in that clone from PowerShell. Stop and review any errors before continuing.
+
+```powershell
+git pull --ff-only
+.\Set-CodeSync.ps1
+```
+
+Right-click your desktop shortcut and open **Properties**. A shortcut running this checkout's `pythonw.exe -m flowpilot_desktop` or `Run-Desktop.ps1` uses the source. A shortcut running `FlowPilot.exe` follows the signed Windows releases. To keep the installed app and create a separate **FlowPilot (source)** shortcut for its library, use the following setup command in place of the second line above. Substitute your actual home file if the shortcut already specifies `--library`. The script prepares the Python environment if missing. Open only one copy of a library at a time.
+
+```powershell
+.\Set-CodeSync.ps1 -Library "$env:LOCALAPPDATA\FlowPilot\data\desktop-workspace.json"
+```
+
+- The notification-area watcher starts immediately and at Windows sign-in. After about three seconds without another save it checks for local changes and pushes eligible edits and outstanding commits. This works while the FlowPilot window is closed. It checks again every five minutes and retries failures after a minute. Right-click the tray icon for **Check and push code now**.
+- Eligible paths include existing app and build files and new Python files under `desktop/flowpilot_desktop`, `desktop/tests` and `desktop/windows`, plus JS, TS, JSX, TSX, CSS and HTML under `src`, `server` and `tests`. The selection in `source_policy.py` excludes workspace data, attachments, virtual environments and build output. Use **Project sync** for your private project data.
+- Opening the source app checks GitHub before loading your library. A clean checkout can fast-forward and restart with the same arguments. Closing checks again for pending pushes after project sync. Wait for the progress window to finish before switching computers. Offline or powered-off PCs cannot transfer changes.
+- If both computers have edits, files are staged or a safety check fails, review `git status` and resolve the issue manually. There is no automatic conflict resolution or force push. Use `.\Set-CodeSync.ps1 -Status` for the last check and `.\Set-CodeSync.ps1 -Disable` to stop automatic sync and remove the sign-in registration. A network transfer already sent may still finish.
 
 ### Create and switch local workspaces
 
@@ -82,9 +106,12 @@ Use **Refresh** if someone has edited a selected record. Project moves save the 
 - Click **Projects** in the sidebar to see the project tree on the right. Single-click a row to select it, double-click to open it, or click **+** to show its children. Use **Create project** in the header or right-click blank space to access the same command. **New item** uses the open project as the parent.
 - In **Projects** and **List**, drag an item onto a sibling to reorder it. Hold **Shift** while dropping to nest it under the target. Dropping on an item under a different parent also nests it by default. Hover over a row to see its hierarchy path.
 - In **Projects**, right-click any row and choose **Add child item** to create work directly under it.
+- In **List**, click **+** to the left of an item to add its first child. Once you save, the row expands to show the child. Use the arrow to collapse or expand it.
+- In **List**, click a **Status**, **Assignee**, **Priority**, or **Due date** cell to edit it. Choosing a value saves it immediately. Choose **Unassigned** to remove an assignee or **Clear due date** to remove a date. Press **Esc** to cancel.
 - In **Projects** and **List**, right-click a row and choose **Move Up** or **Move Down** to reorder it among its visible siblings.
 - Double-click a work item to open its details, children, and comments. Choose **Add child Item** to create work directly under that item. Choose **Move item** to search for any valid parent or place the item at the workspace root. Use the position control to reorder siblings.
 - In **Comments**, choose **Text**, **Checklist**, **Bullets** or **Numbered** for the current line or selected lines. Press Enter to continue a list and Enter again on an empty item to return to text. Click a draft checkbox or use `Ctrl+Space`. Use **Post comment** or `Ctrl+Enter` to send up to 4,000 characters, including list markers. Editors and administrators can tick posted items. Viewers can read their current state. Exports keep readable plain-text lists.
+- In **Comments**, right-click a posted line, open **Move to project**, and choose a project in this workspace. Only that line moves to the project's **Comments** tab. It keeps its timestamp, list marker, and checked state.
 - In **List**, drop at a row’s top edge to insert before it. Drag a card to another **Board** column to change its status. Use **Activity** to see changes.
 - Open **Edit → Workspace settings** to configure people and workflow statuses. In **Assignees**, add or edit a person to set their optional **EMP Code**, **Mobile No.**, and **Email ID**. Press `Ctrl+K` to search and `Ctrl+R` to reload the active workspace. Use **Theme** to choose **System**, **Light**, or **Dark**. System follows Windows appearance.
 - Use the sidebar toggle in the top bar to collapse or restore navigation. The workspace remembers the choice.

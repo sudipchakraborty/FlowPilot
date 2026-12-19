@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from .background import BackgroundJob
-from .controls import FilterBar, ToolbarCaption, WorkspaceSidebar, WorkspaceSummary, button, text_label
+from .controls import FilterBar, ToolbarCaption, WorkspaceActivity, WorkspaceSidebar, WorkspaceSummary, button, text_label
 from .core import RevisionConflict, WorkspaceError, apply_action
 from .core.transfer import create_workspace_backup, export_workspace, read_workspace_export
 from .creation_shortcuts import add_creation_shortcuts
@@ -23,6 +23,7 @@ from .editor.model import CHILD_KINDS
 from .menus import WorkspaceMenuBar
 from .offline.commands import parse_command
 from .offline.widget import OfflineTools
+from .operation_progress import OperationProgress
 from .profile_controls import AvatarButton, profile_gear
 from .profile_dialog import ProfileDialog
 from .selectors import filter_items, scoped_records
@@ -50,20 +51,23 @@ class WorkspaceWindow(QMainWindow):
     @param owner_mail_settings Optional provider of the linked account's original email settings.
     @param initial_theme Appearance for a new workspace without saved preferences.
     @param superuser Optional local library administration command.
+    @param initial_snapshot Workspace already read by the startup worker, when available.
     """
 
     def __init__(self, repository, *, icon=None, settings=None, protected_paths=(), notifications=None,
                  connection_settings=None, connection_label=None, switch_workspace=None, sign_out=None, workspace_actions=None,
                  sync_ms=0, on_password_changed=None, owner_mail_settings=None, initial_theme="system",
-                 superuser=None, parent=None):
+                 superuser=None, initial_snapshot=None, parent=None):
         super().__init__(parent)
         self.repository = repository
-        self.snapshot = repository.read()
+        self.snapshot = repository.read() if initial_snapshot is None else initial_snapshot
         self._signed_account = getattr(repository, "account", None)
         self._password_changed = on_password_changed
         self._owner_mail_settings = owner_mail_settings
         self._superuser = superuser
         self._session_invalid = False
+        self.project_sync = None
+        self._close_progress = None
         self.notifications = notifications
         self.attachments = getattr(repository, "attachments", None)
         self._connection_settings = connection_settings
@@ -177,6 +181,8 @@ class WorkspaceWindow(QMainWindow):
             top.addWidget(self.avatar_button)
             self._set_profile(self._signed_account)
         main_layout.addWidget(topbar)
+        self.activity = WorkspaceActivity()
+        main_layout.addWidget(self.activity)
 
         page = QWidget()
         page.setObjectName("workPage")
@@ -218,6 +224,7 @@ class WorkspaceWindow(QMainWindow):
         self.views.item_open_requested.connect(self.open_item)
         self.views.move_dialog_requested.connect(self.open_move)
         self.views.item_child_requested.connect(self.create_child_item)
+        self.views.item_update_requested.connect(self._update_item)
         self.views.status_requested.connect(self._change_status)
         self.views.move_requested.connect(self._move_item)
         self.views.create_requested.connect(self.create_item)
@@ -519,6 +526,8 @@ class WorkspaceWindow(QMainWindow):
             self._sync_job.start(self.repository.read)
 
     def _accept_sync(self, snapshot, error):
+        if self._close_progress is not None:
+            return
         if error is not None:
             revoked = getattr(error, "status", None) == 401
             self._connection_problem = "Sign in again" if revoked else "Connection interrupted"
@@ -538,10 +547,53 @@ class WorkspaceWindow(QMainWindow):
             self.refresh()
         self._refresh_connection()
 
+    def attach_project_sync(self, controller):
+        """Show the opening transfer above the workspace and later checks in the status bar."""
+        self.project_sync = controller
+        self._opening_sync = controller.busy
+        controller.progress_changed.connect(self._sync_progress)
+        controller.close_ready.connect(self._finish_close)
+        self._sync_progress(controller.status.text())
+
+    def _sync_progress(self, text):
+        if self._close_progress is not None:
+            if self.project_sync.busy:
+                self._close_progress.set_stage(text)
+        elif self._opening_sync:
+            self._opening_sync = self.project_sync.busy
+            self.activity.set_sync(text if self._opening_sync else "")
+
     def closeEvent(self, event):
-        """! Stop scheduling reads before closing this client window."""
+        """Keep the event loop available for progress until the final comparison finishes."""
         self._sync_timer.stop()
+        if self.project_sync is not None and self.project_sync.begin_close():
+            event.ignore()
+            if self._close_progress is None:
+                self.activity.set_sync("")
+                self.activity.hide()
+                self._close_progress = OperationProgress(
+                    "Closing FlowPilot", self,
+                    slow_message="Sync is taking longer than usual. Keep this computer on until FlowPilot closes.",
+                )
+                self._close_progress.set_stage(self.project_sync.status.text())
+            return
         super().closeEvent(event)
+
+    def _finish_close(self, warning):
+        self._close_progress.hide()
+        if not warning:
+            self.close()
+            return
+        # Leave time to read an offline or conflict notice without holding up an unattended exit.
+        notice = QMessageBox(QMessageBox.Icon.Warning, "Closing FlowPilot", warning,
+                             QMessageBox.StandardButton.Close, self)
+        notice.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        notice.finished.connect(self.close)
+        timeout = QTimer(notice)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(notice.accept)
+        timeout.start(6000)
+        notice.open()
 
     def export_configuration(self):
         """! Save a portable copy of the current workspace and its display preferences."""
@@ -748,8 +800,12 @@ class WorkspaceWindow(QMainWindow):
             self.refresh()
             QMessageBox.warning(self, "Workspace change incomplete", str(error))
 
+    def _update_item(self, item_id, patch):
+        if self._can_edit:
+            self._apply_view_action({"type": "updateItem", "id": item_id, "patch": patch})
+
     def _change_status(self, item_id, status):
-        self._apply_view_action({"type": "updateItem", "id": item_id, "patch": {"statusId": status}})
+        self._update_item(item_id, {"statusId": status})
 
     def _move_item(self, item_id, parent_id, before_id=None):
         action = {"type": "moveItem", "id": item_id, "parentId": parent_id}
