@@ -75,6 +75,12 @@ class WorkspaceMenuTest(unittest.TestCase):
         rect = tree.visualItemRect(self.project_row(tree, title))
         return QPoint(rect.left() - tree.indentation() // 2, rect.center().y())
 
+    def add_point(self, tree, title):
+        """! Hit the leading edge inside the name cell, separate from the arrow."""
+        row = self.project_row(tree, title)
+        rect = tree.visualRect(tree.indexFromItem(row, 0))
+        return QPoint(rect.left() + 10, rect.center().y())
+
     def tree_context_action(self, tree, title, command):
         point = tree.visualItemRect(self.project_row(tree, title)).center()
         actions = {}
@@ -342,7 +348,7 @@ class WorkspaceMenuTest(unittest.TestCase):
         timer.setSingleShot(True)
         timer.timeout.connect(save_child)
         timer.start(0)
-        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=self.branch_point(tree, "Nested"))
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=self.add_point(tree, "Nested"))
         timer.stop()
         self.assertEqual(fixed_parents, [True])
         child, = [item for item in window.repository.read()["items"] if item["title"] == "Follow-up"]
@@ -350,7 +356,7 @@ class WorkspaceMenuTest(unittest.TestCase):
         self.assertTrue(self.project_row(tree, "Nested").isExpanded())
         self.assertTrue(tree.visualItemRect(self.project_row(tree, "Follow-up")).isValid())
 
-    def test_list_plus_only_acts_on_editable_leaves_and_preserves_branch_clicks(self):
+    def test_list_plus_works_at_every_depth_and_preserves_expand_arrows(self):
         view = ListView()
         self.addCleanup(view.close)
         items = [*seed_data()["items"], work_item("empty", "FP-6", "project")]
@@ -364,25 +370,75 @@ class WorkspaceMenuTest(unittest.TestCase):
         view.item_child_requested.connect(requests.append)
 
         def click(title):
-            QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=self.branch_point(tree, title))
+            QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=self.add_point(tree, title))
 
-        plus = self.branch_point(tree, "Empty")
+        plus = self.add_point(tree, "Empty")
         label = tree.visualItemRect(self.project_row(tree, "Empty")).center()
         QTest.mousePress(tree.viewport(), Qt.MouseButton.LeftButton, pos=plus)
         QTest.mouseRelease(tree.viewport(), Qt.MouseButton.LeftButton, pos=label)
         QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=label)
         self.assertEqual(requests, [])
         click("Empty")
-        self.assertEqual(requests, ["empty"])
+        click("First")
+        click("Epic")
+        click("Nested")
+        self.assertEqual(requests, ["empty", "first", "epic", "nested"])
+        arrow = self.branch_point(tree, "First")
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
         click("First")
         self.assertFalse(self.project_row(tree, "First").isExpanded())
-        click("First")
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
         self.assertTrue(self.project_row(tree, "First").isExpanded())
         view.refresh([by_id["first"], by_id["empty"]], by_id, {}, {})
         click("First")  # Its children are hidden by the filter.
         view.set_editable(False)
         click("Empty")
-        self.assertEqual(requests, ["empty"])
+        click("First")
+        self.assertEqual(requests, ["empty", "first", "epic", "nested", "first", "first"])
+
+    def test_plus_adds_a_subproject_under_a_collapsed_parent_in_both_trees(self):
+        for view in ("list", "projects"):
+            with self.subTest(view=view):
+                window = self.window("add-subproject-" + view)
+                window.show()
+                if view == "projects":
+                    window.open_projects()
+                    tree = window.projects_view.project_list
+                else:
+                    window.open_home()
+                    tree = window.views.list_view.tree
+                self.project_row(tree, "First").setExpanded(True)
+                self.project_row(tree, "Epic").setExpanded(False)
+                self.app.processEvents()
+                fixed_parents = []
+
+                def save_project():
+                    dialog = self.app.activeModalWidget()
+                    if not isinstance(dialog, QDialog):
+                        return
+                    try:
+                        fixed_parents.append(dialog.fields.parent_selector is None)
+                        dialog.fields.kind.setCurrentIndex(dialog.fields.kind.findData("project"))
+                        dialog.fields.title.setText("New subproject")
+                        dialog.save_button.click()
+                    finally:
+                        if dialog.isVisible():
+                            dialog.done(QDialog.DialogCode.Rejected)
+
+                timer = QTimer(window)
+                timer.setSingleShot(True)
+                timer.timeout.connect(save_project)
+                timer.start(0)
+                QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=self.add_point(tree, "Epic"))
+                timer.stop()
+                self.assertEqual(fixed_parents, [True])
+                saved = window.repository.read()
+                child, = [item for item in saved["items"] if item["title"] == "New subproject"]
+                self.assertEqual((child["kind"], child["parentId"]), ("project", "epic"))
+                self.assertTrue(self.project_row(tree, "Epic").isExpanded())
+                self.assertTrue(tree.visualItemRect(self.project_row(tree, "New subproject")).isValid())
+                self.assertEqual(self.project_row(tree, "Nested").parent(), self.project_row(tree, "Epic"))
+                window.close()
 
     def test_list_context_move_down_reorders_work_under_the_same_parent(self):
         snapshot = seed_data()
