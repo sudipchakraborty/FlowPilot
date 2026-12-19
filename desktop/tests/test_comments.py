@@ -232,6 +232,21 @@ class CommentTests(unittest.TestCase):
         QTest.mouseClick(history.viewport(), Qt.MouseButton.LeftButton, pos=checkbox)
         self.assertEqual(self.snapshot['items'][0]['comments'][0]['body'], '- [x] First\n- [ ] Second')
 
+    def test_scrolling_during_drag_marks_another_comment_as_unavailable(self):
+        for label in ('Older', 'Newer'):
+            body = '\n'.join(f'{label} {number}' for number in range(25))
+            self.snapshot = perform(self.snapshot, 'addComment', id='first', body=body)
+        history = self.open_comments().comments
+        viewport = history.viewport()
+        start = history.visualItemRect(history.item(1)).center()
+        end = history.visualItemRect(history.item(3)).center()
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(viewport, end)
+        self.assertEqual(viewport.cursor().shape(), Qt.CursorShape.ClosedHandCursor)
+        history.verticalScrollBar().setValue(history.verticalScrollBar().maximum())
+        self.assertEqual(viewport.cursor().shape(), Qt.CursorShape.ForbiddenCursor)
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=end)
+
     def comment_menu(self, history, row):
         point = history.visualItemRect(row).center()
         viewport = history.viewport()
