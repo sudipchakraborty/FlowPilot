@@ -202,6 +202,34 @@ class CommentTests(unittest.TestCase):
         self.assertEqual(history.item(74).text(), '•  Entry 72')
         self.assertTrue(history.viewport().rect().contains(history.visualItemRect(history.item(74)).center()))
 
+    def test_drag_scrolls_at_edge_but_releasing_outside_cancels(self):
+        body = '\n'.join(f'Entry {number}' for number in range(100))
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body=body)
+        original = self.snapshot
+        history = self.open_comments().comments
+        viewport = history.viewport()
+        start = history.visualItemRect(history.item(1)).center()
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(viewport, QPoint(start.x(), viewport.height() - 2))
+        QTest.qWait(250)
+        self.assertGreater(history.verticalScrollBar().value(), 0)
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=QPoint(start.x(), viewport.height() + 8))
+        self.assertIs(self.snapshot, original)
+
+    def test_escape_cancels_drag_and_checkbox_click_still_works(self):
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='- [ ] First\n- [ ] Second')
+        dialog = self.open_comments()
+        history = dialog.comments
+        start = history.visualItemRect(history.item(1)).center()
+        end = history.visualItemRect(history.item(2)).center()
+        QTest.mousePress(history.viewport(), Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(history.viewport(), end)
+        QTest.keyClick(history, Qt.Key.Key_Escape)
+        QTest.mouseRelease(history.viewport(), Qt.MouseButton.LeftButton, pos=end)
+        self.assertTrue(dialog.isVisible())
+        QTest.mouseClick(history.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(13, start.y()))
+        self.assertEqual(self.snapshot['items'][0]['comments'][0]['body'], '- [x] First\n- [ ] Second')
+
     def comment_menu(self, history, row):
         point = history.visualItemRect(row).center()
         viewport = history.viewport()
