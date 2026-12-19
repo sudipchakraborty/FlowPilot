@@ -49,6 +49,17 @@ class CommentReorderTests(unittest.TestCase):
         restored = apply_action(result, reorder(line=2, toLine=0))
         self.assertEqual(next(i for i in restored["items"] if i["id"] == "nested")["comments"], comments)
 
+    def test_rejects_invalid_blank_or_same_rows_without_modifying_the_input(self):
+        original = snapshot_with_comment("First\n \t\nLast")
+        for field in ("line", "toLine"):
+            for value in (-1, 1, 3, False, True, "0", None, 0.0):
+                with self.subTest(field=field, value=value), self.assertRaises(WorkspaceError):
+                    apply_action(original, reorder(**{field: value}))
+        for overrides in ({"line": 2}, {"id": "missing"}, {"commentId": "missing"}):
+            with self.subTest(overrides=overrides), self.assertRaises(WorkspaceError):
+                apply_action(original, reorder(**overrides))
+        self.assertEqual(original, snapshot_with_comment("First\n \t\nLast"))
+
     def test_saved_order_survives_reopening_and_requires_edit_access_and_current_revision(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
