@@ -118,7 +118,11 @@ class ChildActionTree(QTreeWidget):
             index = self._button_at(event.position().toPoint())
             if index is not None:
                 self._pressed_parent = index.data(self._id_role)
+                # Do not let Qt scroll the button away from the mouse before release.
+                auto_scroll = self.hasAutoScroll()
+                self.setAutoScroll(False)
                 self.setCurrentIndex(index)
+                self.setAutoScroll(auto_scroll)
                 event.accept()
                 return
         super().mousePressEvent(event)
