@@ -222,12 +222,14 @@ class CommentTests(unittest.TestCase):
         history = dialog.comments
         start = history.visualItemRect(history.item(1)).center()
         end = history.visualItemRect(history.item(2)).center()
+        checkbox = QPoint(13, start.y())
         QTest.mousePress(history.viewport(), Qt.MouseButton.LeftButton, pos=start)
         QTest.mouseMove(history.viewport(), end)
         QTest.keyClick(history, Qt.Key.Key_Escape)
-        QTest.mouseRelease(history.viewport(), Qt.MouseButton.LeftButton, pos=end)
+        QTest.mouseRelease(history.viewport(), Qt.MouseButton.LeftButton, pos=checkbox)
         self.assertTrue(dialog.isVisible())
-        QTest.mouseClick(history.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(13, start.y()))
+        self.assertEqual(self.snapshot['items'][0]['comments'][0]['body'], '- [ ] First\n- [ ] Second')
+        QTest.mouseClick(history.viewport(), Qt.MouseButton.LeftButton, pos=checkbox)
         self.assertEqual(self.snapshot['items'][0]['comments'][0]['body'], '- [x] First\n- [ ] Second')
 
     def comment_menu(self, history, row):
