@@ -20,6 +20,7 @@ class ReorderableList(QListWidget):
         super().__init__(parent)
         self._group_for_row = group_for_row
         self._source = None
+        self._cancelled = False
         self._indicator = None
         self._scroll_timer = QTimer(self, interval=90)
         self._scroll_timer.timeout.connect(self._scroll_at_edge)
@@ -28,6 +29,7 @@ class ReorderableList(QListWidget):
     def mousePressEvent(self, event):
         """! Let Qt handle selection and checkboxes until a real drag begins."""
         self._cancel_drag()
+        self._cancelled = False
         if self._group_for_row and event.button() == Qt.MouseButton.LeftButton:
             self._press = event.position().toPoint()
             row = self.itemAt(self._press)
@@ -36,6 +38,9 @@ class ReorderableList(QListWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._cancelled and event.buttons() & Qt.MouseButton.LeftButton:
+            event.accept()
+            return
         if self._source is None or not event.buttons() & Qt.MouseButton.LeftButton:
             super().mouseMoveEvent(event)
             return
@@ -85,9 +90,12 @@ class ReorderableList(QListWidget):
             bar.triggerAction(bar.SliderAction.SliderSingleStepSub)
         elif y >= self.viewport().height() - margin:
             bar.triggerAction(bar.SliderAction.SliderSingleStepAdd)
-        else:
-            return
-        self._preview()
+
+    def scrollContentsBy(self, dx, dy):
+        """! Recheck the row under a stationary pointer after scrolling."""
+        super().scrollContentsBy(dx, dy)
+        if self._scroll_timer.isActive():
+            self._preview()
 
     def _cancel_drag(self):
         if self._scroll_timer.isActive():
@@ -104,12 +112,18 @@ class ReorderableList(QListWidget):
     def keyPressEvent(self, event):
         if self._source is not None and event.key() == Qt.Key.Key_Escape:
             self._cancel_drag()
+            self._cancelled = True
             event.accept()
             return
         super().keyPressEvent(event)
 
     def mouseReleaseEvent(self, event):
         """! Finish the gesture before a save can replace the displayed rows."""
+        if event.button() == Qt.MouseButton.LeftButton and self._cancelled:
+            # Qt treats a release over the original checkbox as a click, even after Escape.
+            self._cancelled = False
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self._scroll_timer.isActive():
             source = self.row(self._source)
             target = self._target(event.position().toPoint())
