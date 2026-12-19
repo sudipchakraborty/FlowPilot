@@ -1,5 +1,7 @@
 node_modules/
 dist/
+.env
+.env.*
 data/workspace.json
 data/workspace.json.*
 data/desktop-workspace.json

@@ -16,7 +16,7 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertFalse(allowed_path('README.md', new=True))
 
     def test_local_data_and_generated_or_hidden_files_are_never_sources(self):
-        for name in ('data/workspace.json', 'data/seed.json', 'desktop/.venv/Lib/library.py',
+        for name in ('.env', '.env.backup', 'desktop/.env', 'data/workspace.json', 'data/seed.json', 'desktop/.venv/Lib/library.py',
                      'desktop/flowpilot_desktop/.env', 'src/.hidden/test.js', 'src/deploy.key',
                      'src/customer.json', 'src/profile.local.js', 'src/node_modules/package/file.js',
                      'src/../outside.js', 'src/dist/app.js', 'src/api.private.js', 'src/keys.py',

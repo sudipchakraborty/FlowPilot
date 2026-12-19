@@ -274,6 +274,7 @@ class WorkspaceWindow(QMainWindow):
             "edit_project": self._edit_current_project, "search": self.open_search,
             "settings": self.open_settings, "home": self.open_home, "reload": self.reload,
             "help": self._show_help, "about": self._show_about, "workspace_info": self._show_workspace_info,
+            "support": self._open_support,
             "sidebar": self._toggle_sidebar, "console": lambda: self.tools.toggle(0),
         }
         if self._switch_workspace is not None:
@@ -694,14 +695,36 @@ class WorkspaceWindow(QMainWindow):
             "Click a workspace name to switch instantly. Use Switch workspace for another account or LAN host.\n\n"
             "Select the gear at the bottom left or your picture at the top right to edit your profile.\n\n"
             "Use File → Export workspace to copy the active workspace and File → Import workspace to open a separate copy.\n\n"
-            "Choose Projects in the sidebar. Click + to show children, or double-click a project to open its work. "
-            "Use Create project to start a new project.\n\n"
+            "Choose Projects in the sidebar. Use the arrow to show children and + to add one. "
+            "Double-click a project to open its work. Use Create project to start a new project.\n\n"
             "Double-click a work item to open its details. Choose Add child Item to add work under it.\n\n"
             "Open a project and use Gantt to view its dates or PERT to view its prerequisites. "
             "Set dates and scheduling details from the item editor. Press Ctrl+K to search.\n\n"
             "Use Attachments in item details to add or open files. Open the Command console or Ask Prabha at the bottom.\n\n"
-            "An administrator can share the workspace from Workspace settings → Collaboration.",
+            "An administrator can share the workspace from Workspace settings → Collaboration.\n\n"
+            "Choose Support to send a question or report a problem with an optional screenshot.",
         )
+
+    def _open_support(self):
+        """! Let any active user contact support. Only local administrators can edit mail setup."""
+        from .support_dialog import SupportDialog
+        from .support_mail import SupportMail
+
+        if self._session_invalid:
+            return
+        try:
+            mail = SupportMail()
+        except ValueError as error:
+            self._show_message("Support email setup", str(error), QMessageBox.Icon.Warning)
+            return
+        local_admin = self._role == "admin" and not getattr(self.repository, "is_remote", False)
+        dialog = SupportDialog(mail, name=getattr(self._signed_account, "display_name", ""),
+                               authorize_setup=self._require_live_admin if local_admin else None, parent=self)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.statusBar().showMessage(f"Support request sent to {mail.receiver}", 8000)
+        finally:
+            dialog.deleteLater()
 
     def _show_about(self):
         from .updater.release import VERSION

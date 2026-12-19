@@ -87,7 +87,7 @@ On Windows, select **Remember sign-in and open automatically** when you sign in.
 
 **File → Sign out** returns to the login screen and disables automatic sign-in. Closing that screen leaves you signed out. To turn automatic opening back on, select the checkbox the next time you sign in.
 
-The original file stays in place. New workspaces live in separate folders under `<original-file>.workspaces/` beside it. Use **Support → Workspace information** to see the exact path. Back up the library together, including the original accounts file and the entire workspaces directory. Switching while sharing on LAN asks for confirmation before disconnecting clients.
+The original file stays in place. New workspaces live in separate folders under `<original-file>.workspaces/` beside it. Use **Help → Workspace information** to see the exact path. Back up the library together, including the original accounts file and the entire workspaces directory. Switching while sharing on LAN asks for confirmation before disconnecting clients.
 
 ### Manage users and move work as superuser
 
@@ -103,10 +103,9 @@ Use **Refresh** if someone has edited a selected record. Project moves save the 
 ### Work in the desktop app
 
 - Use the shortcuts beside the workspace name in the top bar. The grid with a plus opens **Create workspace**. The folder with a plus opens **Create project** for the active workspace.
-- Click **Projects** in the sidebar to see the project tree on the right. Single-click a row to select it, double-click to open it, or click **+** to show its children. Use **Create project** in the header or right-click blank space to access the same command. **New item** uses the open project as the parent.
+- Click **Projects** in the sidebar to see the project tree on the right. Single-click a row to select it, double-click to open it, or use the arrow to expand or collapse its children. Use **Create project** in the header or right-click blank space to create a project at the workspace root. **New item** uses the open project as the parent.
 - In **Projects** and **List**, drag an item onto a sibling to reorder it. Hold **Shift** while dropping to nest it under the target. Dropping on an item under a different parent also nests it by default. Hover over a row to see its hierarchy path.
-- In **Projects**, right-click any row and choose **Add child item** to create work directly under it.
-- In **List**, click **+** to the left of an item to add its first child. Once you save, the row expands to show the child. Use the arrow to collapse or expand it.
+- In **Projects** and **List**, click the **+** beside any row or right-click it and choose **Add child item**. Choose **Project** in the **Type** field to create a subproject. The clicked row is the parent, even when it already has children. **Projects** and **All work** show the full hierarchy. An open project's own List shows its work up to the next subproject.
 - In **List**, click a **Status**, **Assignee**, **Priority**, or **Due date** cell to edit it. Choosing a value saves it immediately. Choose **Unassigned** to remove an assignee or **Clear due date** to remove a date. Press **Esc** to cancel.
 - In **Projects** and **List**, right-click a row and choose **Move Up** or **Move Down** to reorder it among its visible siblings.
 - Double-click a work item to open its details, children, and comments. Choose **Add child Item** to create work directly under that item. Choose **Move item** to search for any valid parent or place the item at the workspace root. Use the position control to reorder siblings.
@@ -147,6 +146,27 @@ Click the **gear** beside **Switch workspace** at the bottom left or the **profi
 - In a linked workspace, **Configure my recovery email service…** opens the original workspace's mail settings for an authorized administrator. Otherwise ask the original administrator to set up email. The linked workspace's own settings handle its local accounts and notifications. For LAN recovery, keep sharing active on the host.
 - Select **Forgot password?** on the applicable sign-in tab, enter your username and recovery email, and request a code. Enter the emailed code and choose a new password within 10 minutes. Then sign in with the new password. Active sessions for that account expire when the password changes.
 
+### Contact support
+
+Click **Support** in the desktop menu bar. Enter a subject and description. Include a reply email if you want a response. You can edit or clear the name, and use **Browse…** to attach one PNG or JPEG. Review the preview and remove any sensitive information from the image before sending. The image must be at most 24 megapixels and fit within 5 MiB before and after processing. FlowPilot removes the original filename and metadata.
+
+Click **Submit** to email `info@sukalyanai.com`. The status bar confirms when the mail server accepts the message. If sending fails, the form stays open for correction and retry. Closing the form discards the draft. FlowPilot does not attach workspace data or logs.
+
+**Local email settings.** The desktop app reads `.env` when you open **Support**. For a source checkout, keep it beside `Run-Desktop.ps1` in the project root. For the installed app, use `%LOCALAPPDATA%\FlowPilot\.env`. Each computer sends directly, even during a LAN session. Set up the file separately on each trusted computer that sends requests.
+
+```dotenv
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_SECURE=true
+SMTP_USER=sender@example.com
+SMTP_PASSWORD=YOUR_GOOGLE_APP_PASSWORD
+SUPPORT_RECEIVER=info@sukalyanai.com
+```
+
+Replace the example sender and password locally. The file holds the password in plain text. Limit read access and keep it out of version control, installers and workspace exports. Close and reopen **Support** after editing the file. The app reads literal values without expanding variables. `SMTP_SECURE=true` uses TLS. Setting it to `false` requires STARTTLS, normally on port 587.
+
+When the file contains support settings, they take precedence as a group and **Email setup…** is hidden. Without file settings, deployments can provide the same keys as process variables. With a sender configured that way, authorized local administrators can use **Email setup…** to save a password in Windows Credential Manager for that relay and sender. Support stays separate from reminders and password recovery.
+
 ### Send reminders and issue email
 
 On the workspace host, open **Workspace settings → Email & notifications** to configure the SMTP relay, sender, and recipient settings. A LAN mail relay works without internet access.
@@ -167,7 +187,7 @@ When enabled, reminders go to the assignee's email or the fallback address after
 
 Both formats transfer the project hierarchy, items, comments, activity, workspace name, statuses, assignees and display preferences. Accounts, profile photos, passwords, LAN identity and notification settings stay on the original host. Set up additional users and notifications separately.
 
-To restore a JSON export **over the active workspace**, use the separate **File → Replace active from JSON…** command as a local administrator. Check the destination name before confirming. FlowPilot first saves a recovery JSON beside the active file. See **Support → Workspace information** for its folder.
+To restore a JSON export **over the active workspace**, use the separate **File → Replace active from JSON…** command as a local administrator. Check the destination name before confirming. FlowPilot first saves a recovery JSON beside the active file. See **Help → Workspace information** for its folder.
 
 Back up the matching `<workspace>.json.attachments/` folder along with its workspace JSON. Deleted items hide their attachments while retaining the files for recovery. Use **Remove** in the Attachments tab to remove an individual file. For a full host backup, preserve the `<workspace>.json.collaboration/` account and TLS identity folder and `<workspace>.json.notifications.sqlite3` notification settings and queue with the app closed. The portable JSON export carries workspace data and display preferences.
 

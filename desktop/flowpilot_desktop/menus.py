@@ -71,10 +71,10 @@ class WorkspaceMenuBar(QMenuBar):
 
         self.help_menu = help_menu = self._add_menu("&Help")
         self._add_action(help_menu, "Quick start", commands["help"], "F1")
+        self._add_action(help_menu, "Workspace information", commands["workspace_info"])
         self._add_action(help_menu, "About FlowPilot", commands["about"])
 
-        support_menu = self._add_menu("&Support")
-        self._add_action(support_menu, "Workspace information", commands["workspace_info"])
+        self._support = self._add_action(self, "&Support", commands["support"])
 
         theme_menu = self._add_menu("&Theme")
         self._themes = self._add_choices(theme_menu, themes.items(), self.theme_selected)
@@ -120,6 +120,7 @@ class WorkspaceMenuBar(QMenuBar):
         self._themes[theme].setChecked(True)
         self._edit_project.setEnabled(project_selected and can_read)
         self._search.setEnabled(can_read)
+        self._support.setEnabled(can_read)
         self._export.setEnabled(can_read)
         self._new_item.setEnabled(can_edit)
         self.create_project_action.setEnabled(can_edit)
