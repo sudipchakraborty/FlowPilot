@@ -30,6 +30,22 @@ def reorder(**overrides):
             "line": 0, "toLine": 2, **overrides}
 
 
+def workspace_sessions(root, body):
+    """! Open a disposable workspace under each role for permission and revision tests."""
+    seed = root / "seed.json"
+    seed.write_text(json.dumps(snapshot_with_comment(body)), encoding="utf-8")
+    repo = JsonWorkspaceRepository(root / "workspace.json", seed)
+    accounts = AccountStore(root / "accounts.json")
+    password = "example password"
+    owner = accounts.bootstrap("owner", password)
+    for role in ("editor", "viewer"):
+        accounts.save_account(owner, role, role, password)
+    editor = accounts.authenticate("editor", password)
+    viewer = accounts.authenticate("viewer", password)
+    return (LocalWorkspace(repo, accounts, owner), LocalWorkspace(repo, accounts, editor),
+            LocalWorkspace(repo, accounts, viewer))
+
+
 class CommentReorderTests(unittest.TestCase):
     def test_moves_down_and_up_preserve_markers_line_endings_and_other_comments(self):
         body = "- [X] Test latch  \r\n- Part\n4. Last"
@@ -40,8 +56,8 @@ class CommentReorderTests(unittest.TestCase):
         validate_snapshot(result)
         item = next(item for item in result["items"] if item["id"] == "nested")
         self.assertEqual(comments[0]["body"], body)
-        self.assertEqual(item["comments"], [{**comments[0], "body": "- Part\r\n4. Last\n- [X] Test latch  "},
-                                            comments[1]])
+        reordered = {**comments[0], "body": "- Part\r\n4. Last\n- [X] Test latch  "}
+        self.assertEqual(item["comments"], [reordered, comments[1]])
         event, = result["activity"]
         self.assertEqual(event["itemId"], "nested")
         self.assertEqual(event["projectIds"], ["first"])
@@ -62,17 +78,7 @@ class CommentReorderTests(unittest.TestCase):
 
     def test_saved_order_survives_reopening_and_requires_edit_access_and_current_revision(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            path = root / "workspace.json"
-            path.write_text(json.dumps(snapshot_with_comment("A\nB\nC")), encoding="utf-8")
-            repo = JsonWorkspaceRepository(path, None)
-            accounts = AccountStore(root / "accounts.json")
-            password = "example password"
-            owner = accounts.bootstrap("owner", password)
-            for role in ("editor", "viewer"):
-                accounts.save_account(owner, role, role, password)
-            viewer = LocalWorkspace(repo, accounts, accounts.authenticate("viewer", password))
-            editor = LocalWorkspace(repo, accounts, accounts.authenticate("editor", password))
+            admin, editor, viewer = workspace_sessions(Path(folder), "A\nB\nC")
             with self.assertRaisesRegex(WorkspaceError, "permission"):
                 viewer.apply_action(reorder(), 0)
             saved = editor.apply_action(reorder(), 0)
@@ -80,11 +86,12 @@ class CommentReorderTests(unittest.TestCase):
             self.assertEqual(saved["activity"][0]["actor"], "editor")
             with self.assertRaises(RevisionConflict):
                 editor.apply_action(reorder(), 0)
-            reopened = JsonWorkspaceRepository(path, None)
+            reopened = JsonWorkspaceRepository(editor.data_path, None)
             item = next(i for i in reopened.read()["items"] if i["id"] == "nested")
             self.assertEqual(item["comments"][0]["body"], "B\nC\nA")
-            restored = LocalWorkspace(reopened, accounts, owner).apply_action(reorder(line=2, toLine=0), 1)
-            self.assertEqual(next(i for i in restored["items"] if i["id"] == "nested")["comments"][0]["body"], "A\nB\nC")
+            restored = admin.apply_action(reorder(line=2, toLine=0), 1)
+            item = next(i for i in restored["items"] if i["id"] == "nested")
+            self.assertEqual(item["comments"][0]["body"], "A\nB\nC")
 
 
 class CommentMoveTests(unittest.TestCase):
@@ -144,17 +151,7 @@ class CommentMoveTests(unittest.TestCase):
 
     def test_editors_and_admins_move_in_one_revision_and_viewers_cannot(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            seed = root / "seed.json"
-            seed.write_text(json.dumps(snapshot_with_comment("- [ ] Review")), encoding="utf-8")
-            repo = JsonWorkspaceRepository(root / "workspace.json", seed)
-            accounts = AccountStore(root / "accounts.json")
-            password = "example password"
-            owner = accounts.bootstrap("owner", password)
-            for role in ("editor", "viewer"):
-                accounts.save_account(owner, role, role, password)
-            viewer = LocalWorkspace(repo, accounts, accounts.authenticate("viewer", password))
-            editor = LocalWorkspace(repo, accounts, accounts.authenticate("editor", password))
+            admin, editor, viewer = workspace_sessions(Path(folder), "- [ ] Review")
             with self.assertRaisesRegex(WorkspaceError, "permission"):
                 viewer.apply_action(move(), 0)
             saved = editor.apply_action(move(), 0)
@@ -163,5 +160,5 @@ class CommentMoveTests(unittest.TestCase):
             with self.assertRaises(RevisionConflict):
                 editor.apply_action(move(), 0)
             self.assertEqual(viewer.read(), saved)
-            moved_back = LocalWorkspace(repo, accounts, owner).apply_action(move(id="second", projectId="first"), 1)
+            moved_back = admin.apply_action(move(id="second", projectId="first"), 1)
             self.assertEqual(moved_back["items"][0]["comments"][0]["body"], "- [ ] Review")
