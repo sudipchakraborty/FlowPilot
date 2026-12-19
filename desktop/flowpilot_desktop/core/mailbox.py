@@ -9,7 +9,8 @@ def mailbox(value: str) -> str:
     if not isinstance(value, str) or len(value) > 320 or any(ord(char) < 32 for char in value):
         return ""
     value = value.strip()
-    if not value:
+    # Python 3.11's address parser can raise IndexError for a missing domain.
+    if not value or value.endswith("@"):
         return ""
     try:
         address = Address(addr_spec=value)
