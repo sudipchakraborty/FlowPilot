@@ -42,9 +42,15 @@ def reorder_line(body: str, line: int, to_line: int) -> str:
     @param line Zero-based source index.
     @param to_line Final zero-based index of the moved line.
     @return The reordered comment with literal list markers and whitespace intact.
+    @throws WorkspaceError The indices must identify two distinct nonblank lines.
     """
     parts = re.split(r"(\r?\n)", body)
     lines = parts[::2]  # Captured separators occupy the odd slots.
+    for index in (line, to_line):
+        if type(index) is not int or not 0 <= index < len(lines) or not lines[index].strip():
+            raise WorkspaceError("Choose a non-empty saved comment line.")
+    if line == to_line:
+        raise WorkspaceError("Choose a different line in this comment.")
     lines.insert(to_line, lines.pop(line))
     parts[::2] = lines
     return "".join(parts)
