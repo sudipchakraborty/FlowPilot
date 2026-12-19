@@ -1,5 +1,7 @@
 """! Portable plain-text checklist markers shared by the editor and storage layer."""
 
+import re
+
 from .errors import WorkspaceError
 
 
@@ -31,6 +33,21 @@ def set_checkbox(body: str, line: int, checked: bool) -> str:
         raise WorkspaceError("This line is not a checklist item.")
     lines[line] = (CHECKED if checked else UNCHECKED) + lines[line][len(CHECKED):]
     return "\n".join(lines)
+
+
+def reorder_line(body: str, line: int, to_line: int) -> str:
+    """! Move a saved line while keeping each LF or CRLF separator in place.
+
+    @param body Stored plain text of a single comment.
+    @param line Zero-based source index.
+    @param to_line Final zero-based index of the moved line.
+    @return The reordered comment with literal list markers and whitespace intact.
+    """
+    parts = re.split(r"(\r?\n)", body)
+    lines = parts[::2]  # Captured separators occupy the odd slots.
+    lines.insert(to_line, lines.pop(line))
+    parts[::2] = lines
+    return "".join(parts)
 
 
 def take_line(body: str, line: int) -> tuple[str, str]:

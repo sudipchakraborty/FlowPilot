@@ -6,7 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from .comment_text import MAX_COMMENT_UNITS, set_checkbox, take_line
+from .comment_text import MAX_COMMENT_UNITS, reorder_line, set_checkbox, take_line
 from .errors import WorkspaceError
 from .schema import (
     KINDS, MAX_SAFE_INTEGER, MEMBER_DETAIL_FIELDS, PRIORITIES, Snapshot,
@@ -241,6 +241,15 @@ def _set_comment_check(state: Snapshot, action: dict, now: str) -> None:
     _add_activity(state, now, "updated", item["title"], f"{verb} a checklist item on {item['key']}.", item["id"])
 
 
+def _reorder_comment_line(state: Snapshot, action: dict, now: str) -> None:
+    """! Reorder lines in one saved comment without changing its identity or timestamp."""
+    item = _get_record(state["items"], action.get("id"), "Work item")
+    comment = _get_record(item["comments"], action.get("commentId"), "Comment")
+    comment["body"] = reorder_line(comment["body"], action.get("line"), action.get("toLine"))
+    item["updatedAt"] = now
+    _add_activity(state, now, "updated", item["title"], f"Reordered comment lines on {item['key']}.", item["id"])
+
+
 def _move_comment_line(state: Snapshot, action: dict, now: str) -> None:
     """Move a saved row into a project's comments in the same revision."""
     items = state["items"]
@@ -310,8 +319,8 @@ def _save_member(state: Snapshot, action: dict, now: str) -> None:
 _COMMANDS = {
     "createItem": _create_item, "updateItem": _update_item, "moveItem": _move_item,
     "deleteItem": _delete_item, "addComment": _add_comment, "setCommentCheck": _set_comment_check,
-    "moveCommentLine": _move_comment_line, "updateWorkspace": _update_workspace,
-    "saveStatus": _save_status, "saveMember": _save_member,
+    "moveCommentLine": _move_comment_line, "reorderCommentLine": _reorder_comment_line,
+    "updateWorkspace": _update_workspace, "saveStatus": _save_status, "saveMember": _save_member,
 }
 
 

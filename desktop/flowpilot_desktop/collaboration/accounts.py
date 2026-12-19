@@ -23,7 +23,7 @@ from .recovery import (
 
 ROLES = ("admin", "editor", "viewer")
 _WRITES = frozenset({"createItem", "updateItem", "moveItem", "deleteItem", "addComment", "setCommentCheck",
-                     "moveCommentLine", "attachmentAdd", "attachmentRemove"})
+                     "moveCommentLine", "reorderCommentLine", "attachmentAdd", "attachmentRemove"})
 _ADMIN = frozenset({"updateWorkspace", "saveStatus", "saveMember", "manageAccounts", "manageNotifications", "replaceWorkspace"})
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,79}")
 _HASH = re.compile(r"[0-9a-f]{64}")

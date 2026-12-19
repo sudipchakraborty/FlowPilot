@@ -136,6 +136,72 @@ class CommentTests(unittest.TestCase):
         self.assertEqual(len(matches), 1)
         return matches[0]
 
+    def drag_row(self, history, source, target):
+        start = history.visualItemRect(history.item(source)).center()
+        end = history.visualItemRect(history.item(target)).center()
+        QTest.mousePress(history.viewport(), Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(history.viewport(), end)
+        QTest.mouseRelease(history.viewport(), Qt.MouseButton.LeftButton, pos=end)
+        self.app.processEvents()
+
+    def test_drag_down_and_up_keeps_draft_and_checkbox_bound_to_moved_row(self):
+        body = '- [x] Test latch\n- [ ] Order parts\n- [ ] Review'
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body=body)
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='Newer note')
+        dialog = self.open_comments()
+        history = dialog.comments
+        dialog.comment.setPlainText('Keep this draft')
+        dialog.fields.title.setText('Unsaved title')
+        self.drag_row(history, 3, 5)
+        saved, newer = self.snapshot['items'][0]['comments']
+        self.assertEqual(saved['body'], '- [ ] Order parts\n- [ ] Review\n- [x] Test latch')
+        self.assertEqual(newer['body'], 'Newer note')
+        self.assertEqual(history.currentRow(), 5)
+        self.assertTrue(history.currentItem().font().strikeOut())
+        QTest.keyClick(history, Qt.Key.Key_Space)
+        self.drag_row(history, 5, 3)
+        self.assertEqual(self.snapshot['items'][0]['comments'][0]['body'],
+                         '- [ ] Test latch\n- [ ] Order parts\n- [ ] Review')
+        self.assertEqual(history.currentRow(), 3)
+        self.assertEqual(dialog.comment.toPlainText(), 'Keep this draft')
+        self.assertEqual(dialog.fields.title.text(), 'Unsaved title')
+        reopened = self.open_comments()
+        self.assertEqual(reopened.comments.item(3).text(), 'Test latch')
+        self.assertEqual(reopened.comments.item(3).checkState(), Qt.CheckState.Unchecked)
+
+    def test_drag_ignores_headers_blanks_other_comments_and_viewers(self):
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='Original')
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='Text\n\n- A bullet')
+        original = self.snapshot
+        history = self.open_comments().comments
+        for start, end in ((0, 1), (1, 0), (2, 1), (1, 2), (1, 5), (3, 3)):
+            self.drag_row(history, start, end)
+        self.drag_row(self.open_comments(can_edit=False).comments, 3, 1)
+        self.assertIs(self.snapshot, original)
+        self.assertEqual(history.item(1).text(), 'Text')
+        self.assertEqual(history.item(3).text(), '•  A bullet')
+
+    def test_rejected_drag_keeps_original_rows_and_reports_error(self):
+        def reject(action):
+            raise WorkspaceError('Workspace changed')
+
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='First\nSecond')
+        dialog = self.open_comments(dispatch=reject)
+        self.drag_row(dialog.comments, 2, 1)
+        self.assertEqual(dialog.feedback.text(), 'Workspace changed')
+        self.assertEqual(dialog.comments.item(1).text(), 'First')
+        self.assertEqual(dialog.comments.item(2).text(), 'Second')
+
+    def test_drag_keeps_moved_row_visible_in_long_list(self):
+        body = '\n'.join(f'- Entry {number}' for number in range(100))
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body=body)
+        history = self.open_comments().comments
+        history.scrollToItem(history.item(73), history.ScrollHint.PositionAtCenter)
+        self.app.processEvents()
+        self.drag_row(history, 73, 74)
+        self.assertEqual(history.item(74).text(), '•  Entry 72')
+        self.assertTrue(history.viewport().rect().contains(history.visualItemRect(history.item(74)).center()))
+
     def comment_menu(self, history, row):
         point = history.visualItemRect(row).center()
         viewport = history.viewport()
