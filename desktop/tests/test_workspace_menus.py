@@ -397,7 +397,7 @@ class WorkspaceMenuTest(unittest.TestCase):
         self.assertEqual(requests, ["empty", "first", "epic", "nested", "first", "first"])
 
     def test_plus_adds_a_subproject_under_a_collapsed_parent_in_both_trees(self):
-        for view in ("list", "projects"):
+        for view in ("list", "projects", "open-project"):
             with self.subTest(view=view):
                 window = self.window("add-subproject-" + view)
                 window.show()
@@ -405,7 +405,10 @@ class WorkspaceMenuTest(unittest.TestCase):
                     window.open_projects()
                     tree = window.projects_view.project_list
                 else:
-                    window.open_home()
+                    if view == "open-project":
+                        window.open_project("first")
+                    else:
+                        window.open_home()
                     tree = window.views.list_view.tree
                 self.project_row(tree, "First").setExpanded(True)
                 self.project_row(tree, "Epic").setExpanded(False)
@@ -435,6 +438,11 @@ class WorkspaceMenuTest(unittest.TestCase):
                 saved = window.repository.read()
                 child, = [item for item in saved["items"] if item["title"] == "New subproject"]
                 self.assertEqual((child["kind"], child["parentId"]), ("project", "epic"))
+                if view == "open-project":
+                    self.assertIn("Projects", window.statusBar().currentMessage())
+                    window.open_projects()
+                    tree = window.projects_view.project_list
+                    tree.expandAll()
                 self.assertTrue(self.project_row(tree, "Epic").isExpanded())
                 self.assertTrue(tree.visualItemRect(self.project_row(tree, "New subproject")).isValid())
                 self.assertEqual(self.project_row(tree, "Nested").parent(), self.project_row(tree, "Epic"))
