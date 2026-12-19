@@ -25,6 +25,57 @@ def move(**overrides):
             "line": 0, "projectId": "second", **overrides}
 
 
+def reorder(**overrides):
+    return {"type": "reorderCommentLine", "id": "nested", "commentId": "note",
+            "line": 0, "toLine": 2, **overrides}
+
+
+class CommentReorderTests(unittest.TestCase):
+    def test_moves_down_and_up_preserve_markers_line_endings_and_other_comments(self):
+        body = "- [X] Test latch  \r\n- Part\n4. Last"
+        original = snapshot_with_comment(body)
+        comments = next(item for item in original["items"] if item["id"] == "nested")["comments"]
+        comments.append({"id": "other", "body": "Separate note", "createdAt": TIMESTAMP})
+        result = apply_action(original, reorder())
+        validate_snapshot(result)
+        item = next(item for item in result["items"] if item["id"] == "nested")
+        self.assertEqual(comments[0]["body"], body)
+        self.assertEqual(item["comments"], [{**comments[0], "body": "- Part\r\n4. Last\n- [X] Test latch  "},
+                                            comments[1]])
+        event, = result["activity"]
+        self.assertEqual(event["itemId"], "nested")
+        self.assertEqual(event["projectIds"], ["first"])
+        self.assertEqual(item["updatedAt"], event["createdAt"])
+        restored = apply_action(result, reorder(line=2, toLine=0))
+        self.assertEqual(next(i for i in restored["items"] if i["id"] == "nested")["comments"], comments)
+
+    def test_saved_order_survives_reopening_and_requires_edit_access_and_current_revision(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "workspace.json"
+            path.write_text(json.dumps(snapshot_with_comment("A\nB\nC")), encoding="utf-8")
+            repo = JsonWorkspaceRepository(path, None)
+            accounts = AccountStore(root / "accounts.json")
+            password = "example password"
+            owner = accounts.bootstrap("owner", password)
+            for role in ("editor", "viewer"):
+                accounts.save_account(owner, role, role, password)
+            viewer = LocalWorkspace(repo, accounts, accounts.authenticate("viewer", password))
+            editor = LocalWorkspace(repo, accounts, accounts.authenticate("editor", password))
+            with self.assertRaisesRegex(WorkspaceError, "permission"):
+                viewer.apply_action(reorder(), 0)
+            saved = editor.apply_action(reorder(), 0)
+            self.assertEqual(saved["revision"], 1)
+            self.assertEqual(saved["activity"][0]["actor"], "editor")
+            with self.assertRaises(RevisionConflict):
+                editor.apply_action(reorder(), 0)
+            reopened = JsonWorkspaceRepository(path, None)
+            item = next(i for i in reopened.read()["items"] if i["id"] == "nested")
+            self.assertEqual(item["comments"][0]["body"], "B\nC\nA")
+            restored = LocalWorkspace(reopened, accounts, owner).apply_action(reorder(line=2, toLine=0), 1)
+            self.assertEqual(next(i for i in restored["items"] if i["id"] == "nested")["comments"][0]["body"], "A\nB\nC")
+
+
 class CommentMoveTests(unittest.TestCase):
     def test_moves_only_the_checked_row_and_records_both_project_scopes(self):
         body = "Keep this\r\n- [X] Test latch  \r\n- [ ] Next\n4. Last"
