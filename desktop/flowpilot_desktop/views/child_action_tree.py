@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QEvent, QRect, Qt, Signal
 from PySide6.QtGui import QPen
-from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QTreeWidget
+from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QTreeWidget
 
 
 class _NameDelegate(QStyledItemDelegate):
@@ -46,8 +46,36 @@ class ChildActionTree(QTreeWidget):
         self._id_role = id_role
         self._link_columns = link_columns
         self._pressed_parent = None
+        self._minimum_name_width = 0
         self.setMouseTracking(True)
+        self.setHorizontalScrollMode(QTreeWidget.ScrollMode.ScrollPerPixel)
+        self.header().setStretchLastSection(False)
+        self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.header().sectionResized.connect(self._column_resized)
         self.setItemDelegateForColumn(0, _NameDelegate(self))
+
+    def fit_name_column(self, rows):
+        """! Reserve space for indentation, the plus, an icon and a readable label.
+
+        @param rows Tree items in parent-before-child order, including collapsed branches.
+        """
+        depths = {}
+        for row in rows:
+            depths[row] = depths.get(row.parent(), 0) + 1
+        self._minimum_name_width = (max(depths.values(), default=0) + 1) * self.indentation() + 100
+        self._stretch_name()
+
+    def _stretch_name(self):
+        available = self.viewport().width() - sum(self.columnWidth(i) for i in range(1, self.columnCount()))
+        self.setColumnWidth(0, max(self._minimum_name_width, available))
+
+    def _column_resized(self, column, old_size, new_size):
+        if column != 0:
+            self._stretch_name()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._stretch_name()
 
     def child_button_rect(self, index, cell=None):
         """! Return the same viewport rectangle for painting, clicking and tooltips."""

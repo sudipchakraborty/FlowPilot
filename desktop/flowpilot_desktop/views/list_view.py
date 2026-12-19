@@ -3,7 +3,7 @@
 from PySide6.QtCore import QDate, QMimeData, Qt, Signal
 from PySide6.QtGui import QDrag, QPainter, QTextCharFormat
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCalendarWidget, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton,
+    QAbstractItemView, QCalendarWidget, QHBoxLayout, QLabel, QMenu, QPushButton,
     QToolButton, QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction,
 )
 
@@ -196,7 +196,6 @@ class ListView(QWidget):
         self.tree = _WorkTree()
         self.tree.setAccessibleName("Work item hierarchy")
         self.tree.setHeaderLabels(["Name", "Status", "Assignee", "Priority", "Due date", "Key"])
-        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column, width in enumerate((121, 131, 88, 108, 72), start=1):
             self.tree.setColumnWidth(column, width)
         self.tree.itemActivated.connect(self._open)
@@ -276,6 +275,7 @@ class ListView(QWidget):
                     self.tree.addTopLevelItem(row)
                 rows[item["id"]] = row
 
+            self.tree.fit_name_column(rows.values())
             for item_id, row in rows.items():
                 if row.childCount():
                     row.setExpanded(item_id not in collapsed)

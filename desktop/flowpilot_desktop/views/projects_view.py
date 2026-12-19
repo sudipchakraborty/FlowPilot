@@ -242,6 +242,7 @@ class ProjectsView(QWidget):
                 row.setIcon(0, kind_icon(item["kind"]))
             self._rows[item["id"]] = row
 
+        tree.fit_name_column(self._rows.values())
         for item_id in expanded_ids & self._rows.keys():
             self._rows[item_id].setExpanded(True)
         if selected_id in self._rows:
