@@ -1,0 +1,117 @@
+"""! A reusable tree with an add-child action beside each row's expansion arrow."""
+
+from PySide6.QtCore import QEvent, QRect, Qt, Signal
+from PySide6.QtGui import QPen
+from PySide6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QTreeWidget
+
+
+class _NameDelegate(QStyledItemDelegate):
+    """! Reserve a separate space inside the name cell, leaving Qt's branch control intact."""
+
+    def paint(self, painter, option, index):
+        button = self.parent().child_button_rect(index, option.rect)
+        if button.isEmpty():
+            super().paint(painter, option, index)
+            return
+        content = QStyleOptionViewItem(option)
+        if option.direction == Qt.LayoutDirection.RightToLeft:
+            content.rect.setRight(button.left() - 1)
+        else:
+            content.rect.setLeft(button.right() + 1)
+        super().paint(painter, content, index)
+        painter.save()
+        painter.translate(button.toRectF().center())
+        painter.setPen(QPen(option.palette.link().color(), 2))
+        painter.drawLine(-4, 0, 4, 0)
+        painter.drawLine(0, -4, 0, 4)
+        painter.restore()
+
+
+class ChildActionTree(QTreeWidget):
+    """! Request a child for a specific row without interfering with expansion or dragging.
+
+    @param id_role Data role containing a stable string identifier on column zero.
+    @param link_columns Other columns that use a pointing hand for their own actions.
+    @param parent Owning widget.
+    """
+
+    child_requested = Signal(str)
+
+    def __init__(self, parent=None, *, id_role, link_columns=()):
+        super().__init__(parent)
+        self.editable = True
+        self._id_role = id_role
+        self._link_columns = link_columns
+        self._pressed_parent = None
+        self.setMouseTracking(True)
+        self.setItemDelegateForColumn(0, _NameDelegate(self))
+
+    def child_button_rect(self, index, cell=None):
+        """! Return the same viewport rectangle for painting, clicking and tooltips."""
+        if not self.editable or index.column() != 0 or index.data(self._id_role) is None:
+            return QRect()
+        if cell is None:
+            cell = self.visualRect(index)
+        size = min(self.indentation(), cell.height())
+        if cell.width() < size:
+            return QRect()
+        x = cell.right() + 1 - size if self.isRightToLeft() else cell.left()
+        return QRect(x, cell.top() + (cell.height() - size) // 2, size, size)
+
+    def _button_at(self, point):
+        index = self.indexAt(point)
+        return index if self.child_button_rect(index).contains(point) else None
+
+    def viewportEvent(self, event):
+        if event.type() in (QEvent.Type.ToolTip, QEvent.Type.MouseButtonDblClick):
+            index = self._button_at(event.pos())
+            if index is not None:
+                if event.type() == QEvent.Type.ToolTip:
+                    QToolTip.showText(event.globalPos(), "Add child item or subproject",
+                                      self.viewport(), self.child_button_rect(index))
+                return True
+        return super().viewportEvent(event)
+
+    def mouseMoveEvent(self, event):
+        point = event.position().toPoint()
+        index = self.indexAt(point)
+        if self.editable and (index.column() in self._link_columns or self.child_button_rect(index).contains(point)):
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.viewport().unsetCursor()
+        if self._pressed_parent is None:
+            super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            index = self._button_at(event.position().toPoint())
+            if index is not None:
+                self._pressed_parent = index.data(self._id_role)
+                self.setCurrentIndex(index)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._pressed_parent is not None:
+            parent_id, self._pressed_parent = self._pressed_parent, None
+            index = self._button_at(event.position().toPoint())
+            event.accept()
+            if index is not None and index.data(self._id_role) == parent_id:
+                self.request_child(parent_id)
+            return
+        super().mouseReleaseEvent(event)
+
+    def request_child(self, parent_id):
+        """! Reveal a new child after a synchronous save, keeping cancelled branches closed."""
+        parent = self.currentItem()
+        if not self.editable or parent is None or parent.data(0, self._id_role) != parent_id:
+            return
+        previous_count = parent.childCount()
+        self.child_requested.emit(parent_id)
+        # Saving rebuilds the tree. Only use the replacement row after the signal returns.
+        parent = self.currentItem()
+        if (parent is not None and parent.data(0, self._id_role) == parent_id
+                and parent.childCount() > previous_count):
+            parent.setExpanded(True)
+            self.scrollToItem(parent.child(parent.childCount() - 1))

@@ -1,10 +1,11 @@
 """Native tree of projects and their work."""
 
-from PySide6.QtCore import QMimeData, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QContextMenuEvent, QDrag, QPainter, QPen
-from PySide6.QtWidgets import QAbstractItemView, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtCore import QMimeData, QSize, Qt, Signal
+from PySide6.QtGui import QContextMenuEvent, QDrag, QPainter
+from PySide6.QtWidgets import QAbstractItemView, QMenu, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..controls import text_label
+from .child_action_tree import ChildActionTree
 from .shared import (
     ITEM_ID, TREE_DROP_HINT, displayed_sibling_ids, item_identity, item_menu,
     kind_icon, paint_tree_drop, tree_drop_at, work_path,
@@ -33,16 +34,15 @@ def _project_creation_menu(owner, event, create_project):
         create_project()
 
 
-class _ProjectTree(QTreeWidget):
+class _ProjectTree(ChildActionTree):
     """! Expand project branches and delegate work-item commands to the workspace."""
 
     open_requested = Signal(str)
     move_requested = Signal(str, object, object)
-    child_requested = Signal(str)
     create_project_requested = Signal()
 
     def __init__(self):
-        super().__init__()
+        super().__init__(id_role=ITEM_ID)
         self.by_id = {}
         self._drop_rect = None
         self._drop_mode = None
@@ -51,7 +51,6 @@ class _ProjectTree(QTreeWidget):
         self.setExpandsOnDoubleClick(False)
         self.setUniformRowHeights(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
-        self.editable = True
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.setDropIndicatorShown(False)
 
@@ -71,25 +70,6 @@ class _ProjectTree(QTreeWidget):
             self.open_requested.emit(item_identity(row))
         else:
             super().keyPressEvent(event)
-
-    def drawBranches(self, painter, rect, index):  # noqa: N802 -- Qt override.
-        """! Paint a plus or minus in the tree's native expansion hit area."""
-        if not self.model().hasChildren(index):
-            return
-        half_indent = self.indentation() // 2
-        x = rect.right() + 1 - half_indent
-        if self.layoutDirection() == Qt.LayoutDirection.RightToLeft:
-            x = rect.left() + half_indent
-        y = rect.center().y()
-        painter.save()
-        color = self.palette().link().color()
-        painter.setPen(color)
-        painter.drawRoundedRect(QRect(x - 7, y - 7, 14, 14), 3, 3)
-        painter.setPen(QPen(color, 2))
-        painter.drawLine(x - 4, y, x + 4, y)
-        if not self.isExpanded(index):
-            painter.drawLine(x, y - 4, x, y + 4)
-        painter.restore()
 
     def startDrag(self, supported_actions):  # noqa: N802 -- Qt override.
         """! Start a work-item drag without changing or removing a tree row."""
@@ -182,7 +162,7 @@ class _ProjectTree(QTreeWidget):
         event.accept()
         item_menu(
             self, point, item_id, self.open_requested.emit,
-            child_callback=self.child_requested.emit if self.editable else None,
+            child_callback=self.request_child if self.editable else None,
             reorder_callback=self.move_requested.emit if self.editable else None, by_id=self.by_id,
             visible_ids=displayed_sibling_ids(self, row),
         )
@@ -213,7 +193,7 @@ class ProjectsView(QWidget):
         self.project_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.project_list.open_requested.connect(self._open_item)
         self.project_list.move_requested.connect(self._move_item)
-        self.project_list.child_requested.connect(self._create_child)
+        self.project_list.child_requested.connect(self.item_child_requested.emit)
         self.project_list.create_project_requested.connect(self.create_project_requested.emit)
         layout.addWidget(self.project_list, 1)
 
@@ -234,6 +214,7 @@ class ProjectsView(QWidget):
             tree.editable = editable
             tree.setDragEnabled(editable)
             tree.setAcceptDrops(editable)
+            tree.viewport().update()
 
     def refresh(self, projects, by_id):
         """! Rebuild the project hierarchy while retaining expansion and selection.
@@ -286,9 +267,3 @@ class ProjectsView(QWidget):
             target.setExpanded(True)
             self.project_list.scrollToItem(source)
 
-    def _create_child(self, item_id):
-        previous_count = self._rows[item_id].childCount()
-        self.item_child_requested.emit(item_id)
-        parent = self._rows.get(item_id)
-        if parent is not None and parent.childCount() > previous_count:
-            parent.setExpanded(True)

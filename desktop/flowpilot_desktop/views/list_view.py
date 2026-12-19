@@ -1,12 +1,13 @@
 """Hierarchical native list with sibling insertion, nesting, and root move targets."""
 
-from PySide6.QtCore import QDate, QEvent, QMimeData, QRect, Qt, Signal
-from PySide6.QtGui import QDrag, QPainter, QPen, QTextCharFormat
+from PySide6.QtCore import QDate, QMimeData, Qt, Signal
+from PySide6.QtGui import QDrag, QPainter, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView, QCalendarWidget, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton,
-    QToolButton, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction,
+    QToolButton, QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction,
 )
 
+from .child_action_tree import ChildActionTree
 from .shared import (
     ITEM_ID, TREE_DROP_HINT, configure_tree, decorate_row, displayed_sibling_ids, item_identity,
     item_menu, paint_tree_drop, status_icon, tree_drop_at,
@@ -54,88 +55,20 @@ def _date_picker(menu, item, commit):
     return calendar
 
 
-class _WorkTree(QTreeWidget):
+class _WorkTree(ChildActionTree):
     """Render drag previews while delegating actual changes to the workspace controller."""
 
     move_requested = Signal(str, object, object)
-    child_requested = Signal(str)
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, id_role=ITEM_ID, link_columns=_EDIT_FIELDS)
         self.by_id = {}
-        self.editable = True
-        self.leaf_ids = set()
-        self._pressed_leaf = None
         self._target_rect = None
         self._target_mode = None
         configure_tree(self)
-        self.setMouseTracking(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.setDropIndicatorShown(False)
-
-    def _child_button_rect(self, index):
-        """Use only the last indentation slot, immediately beside the item icon."""
-        if not self.editable or index.column() != 0 or index.data(ITEM_ID) not in self.leaf_ids:
-            return QRect()
-        cell = self.visualRect(index)
-        size = self.indentation()
-        x = cell.right() + 1 if self.isRightToLeft() else cell.left() - size
-        return QRect(x, cell.top() + (cell.height() - size) // 2, size, size)
-
-    def _child_button_at(self, point):
-        index = self.indexAt(point)
-        return index if self._child_button_rect(index).contains(point) else None
-
-    def drawBranches(self, painter, rect, index):  # noqa: N802 -- Qt override.
-        super().drawBranches(painter, rect, index)
-        button = self._child_button_rect(index)
-        if button.isEmpty():
-            return
-        painter.save()
-        painter.translate(button.toRectF().center())
-        painter.setPen(QPen(self.palette().link().color(), 2))
-        painter.drawLine(-4, 0, 4, 0)
-        painter.drawLine(0, -4, 0, 4)
-        painter.restore()
-
-    def viewportEvent(self, event):  # noqa: N802 -- Qt override.
-        if event.type() == QEvent.Type.ToolTip:
-            button = self._child_button_rect(self.indexAt(event.pos()))
-            if button.contains(event.pos()):
-                QToolTip.showText(event.globalPos(), "Add child item", self.viewport(), button)
-                return True
-        return super().viewportEvent(event)
-
-    def mouseMoveEvent(self, event):  # noqa: N802 -- Qt override.
-        point = event.position().toPoint()
-        index = self.indexAt(point)
-        if self.editable and (index.column() in _EDIT_FIELDS or self._child_button_rect(index).contains(point)):
-            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
-        else:
-            self.viewport().unsetCursor()
-        if self._pressed_leaf is None:
-            super().mouseMoveEvent(event)
-
-    def mousePressEvent(self, event):  # noqa: N802 -- Qt override.
-        if event.button() == Qt.MouseButton.LeftButton:
-            index = self._child_button_at(event.position().toPoint())
-            if index is not None:
-                self._pressed_leaf = index.data(ITEM_ID)
-                self.setCurrentIndex(index)
-                event.accept()
-                return
-        super().mousePressEvent(event)
-
-    def mouseReleaseEvent(self, event):  # noqa: N802 -- Qt override.
-        if event.button() == Qt.MouseButton.LeftButton and self._pressed_leaf is not None:
-            parent_id, self._pressed_leaf = self._pressed_leaf, None
-            index = self._child_button_at(event.position().toPoint())
-            event.accept()
-            if index is not None and index.data(ITEM_ID) == parent_id:
-                self.child_requested.emit(parent_id)
-            return
-        super().mouseReleaseEvent(event)
 
     def startDrag(self, supported_actions):  # noqa: N802 -- Qt override.
         """Start a typed internal drag without handing the item model to Qt for mutation."""
@@ -325,8 +258,6 @@ class ListView(QWidget):
             self.tree.by_id = by_id
             self._statuses = status_by_id
             self._members = member_by_id
-            # A filter can hide every child of a parent that still has work under it.
-            self.tree.leaf_ids = by_id.keys() - {item.get("parentId") for item in by_id.values()}
             rows = {}
             for item, visible_parent in arranged_rows(items, by_id):
                 status = status_by_id.get(item.get("statusId"), {})
@@ -434,7 +365,7 @@ class ListView(QWidget):
             item_menu(
                 self.tree, self.tree.viewport().mapToGlobal(point), item_id,
                 self.item_open_requested.emit, self.move_dialog_requested.emit if editable else None,
-                child_callback=self.item_child_requested.emit if editable else None,
+                child_callback=self.tree.request_child if editable else None,
                 reorder_callback=self.move_requested.emit if editable else None, by_id=self.tree.by_id,
                 visible_ids=displayed_sibling_ids(self.tree, row),
             )
