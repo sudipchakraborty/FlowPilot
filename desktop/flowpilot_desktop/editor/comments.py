@@ -4,9 +4,9 @@ import re
 from functools import partial
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QTextBlockFormat, QTextCursor, QTextListFormat
+from PySide6.QtGui import QKeySequence, QTextBlockFormat, QTextCursor, QTextListFormat
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QTextEdit, QToolButton,
+    QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QTextEdit, QToolButton,
     QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
 )
 
@@ -190,12 +190,16 @@ class CommentHistory(ReorderableList):
         Reload history and return True after a successful write.
     """
 
+    reloaded = Signal(bool)
+    copied = Signal()
+
     def __init__(self, save_check=None, parent=None, *, reorder=None):
         super().__init__(parent, group_for_row=self._comment_id if reorder else None)
         self._reorder = reorder
         self.move_requested.connect(self._move_line)
         self._save_check = save_check
         self.setAccessibleName('Saved comments')
+        self.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.setWordWrap(True)
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
@@ -251,10 +255,28 @@ class CommentHistory(ReorderableList):
                     row.setText(text)
                     row.setFlags(flags)
                     self.addItem(row)
-            if not self.count():
+            has_comments = bool(self.count())
+            if not has_comments:
                 empty = QListWidgetItem('No comments yet.')
                 empty.setFlags(Qt.ItemFlag.NoItemFlags)
                 self.addItem(empty)
+        self.reloaded.emit(has_comments)
+
+    def copy_as_text(self):
+        """! Copy the selected body lines in display order, without dates or checkbox formatting."""
+        # Checkbox markers belong to the check state, and wrapping is painted by the delegate.
+        rows = sorted(self.selectedItems(), key=self.row)
+        if rows:
+            QApplication.clipboard().setText('\n'.join(row.text() for row in rows))
+            self.copied.emit()
+
+    def keyPressEvent(self, event):
+        """! Scope copy to this list so the draft editor keeps its own shortcuts."""
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self.copy_as_text()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     @staticmethod
     def _strike(row, checked):
@@ -272,3 +294,43 @@ class CommentHistory(ReorderableList):
                 self._strike(row, checked)
             else:
                 row.setCheckState(Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked)
+
+
+class CommentSelectionBar(QWidget):
+    """! Provide selection and plain-text copy controls for an attached comment history.
+
+    @param history Saved comment list, including a read-only viewer's list.
+    """
+
+    def __init__(self, history, parent=None):
+        super().__init__(parent)
+        self._history = history
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._status = QLabel()
+        self._status.setProperty('role', 'muted')
+        layout.addWidget(self._status, 1)
+        select = QPushButton('Select all')
+        select.setToolTip('Select all saved comment lines (Ctrl+A)')
+        select.clicked.connect(self._select_all)
+        self._copy = QPushButton('Copy as text')
+        self._copy.setToolTip('Copy selected lines without dates or checkboxes (Ctrl+C)')
+        self._copy.clicked.connect(history.copy_as_text)
+        for button in (select, self._copy):
+            button.setAutoDefault(False)
+            button.setStyleSheet('QPushButton { padding: 2px 9px; min-height: 19px; }')
+            layout.addWidget(button)
+        history.reloaded.connect(select.setEnabled)
+        history.reloaded.connect(self._refresh)
+        history.itemSelectionChanged.connect(self._refresh)
+        history.copied.connect(lambda: self._status.setText('Copied as plain text'))
+        self._refresh()
+
+    def _select_all(self):
+        self._history.setFocus()
+        self._history.selectAll()
+
+    def _refresh(self):
+        count = len(self._history.selectedItems())
+        self._copy.setEnabled(bool(count))
+        self._status.setText(f'{count} selected' if count else 'Saved comments')

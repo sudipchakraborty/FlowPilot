@@ -1,4 +1,4 @@
-"""! Mouse reordering for grouped, single-selection Qt lists."""
+"""! Mouse reordering for grouped Qt lists."""
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QPainter, QPen
@@ -30,7 +30,9 @@ class ReorderableList(QListWidget):
         """! Let Qt handle selection and checkboxes until a real drag begins."""
         self._cancel_drag()
         self._cancelled = False
-        if self._group_for_row and event.button() == Qt.MouseButton.LeftButton:
+        # Leave modified gestures to Qt for range and individual selection.
+        if (self._group_for_row and event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier):
             self._press = event.position().toPoint()
             row = self.itemAt(self._press)
             if row is not None and self._group_for_row(row) is not None:

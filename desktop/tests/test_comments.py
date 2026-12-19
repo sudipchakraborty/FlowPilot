@@ -7,7 +7,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QContextMenuEvent, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMenu, QToolButton
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton, QTextEdit, QToolButton
 
 from flowpilot_desktop.core import WorkspaceError, apply_action
 from flowpilot_desktop.editor import ItemDialog
@@ -135,6 +135,83 @@ class CommentTests(unittest.TestCase):
         matches = dialog.comments.findItems('Test latch', Qt.MatchFlag.MatchExactly)
         self.assertEqual(len(matches), 1)
         return matches[0]
+
+    def comment_button(self, dialog, label):
+        buttons = [b for b in dialog.findChildren(QPushButton) if b.text() == label and b.isVisible()]
+        self.assertEqual(len(buttons), 1, label)
+        return buttons[0]
+
+    def test_select_all_and_copy_as_text_pastes_labels_without_changing_saved_checks(self):
+        body = '- [ ] Order parts\n- [X] Test latch\n\n1. Review <manual>'
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body=body)
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='Newer note')
+        original = self.snapshot
+        dialog = self.open_comments()
+        dialog.comment.setPlainText('Keep draft')
+        copy = self.comment_button(dialog, 'Copy as text')
+        self.assertFalse(copy.isEnabled())
+        QTest.mouseClick(self.comment_button(dialog, 'Select all'), Qt.MouseButton.LeftButton)
+        self.assertTrue(copy.isEnabled())
+        QTest.mouseClick(copy, Qt.MouseButton.LeftButton)
+        target = QTextEdit()
+        target.paste()
+        self.assertEqual(target.toPlainText(), 'Newer note\nOrder parts\nTest latch\n\n1. Review <manual>')
+        self.assertFalse(self.app.clipboard().mimeData().hasHtml())
+        self.assertIs(self.snapshot, original)
+        self.assertEqual(self.checklist_row(dialog).checkState(), Qt.CheckState.Checked)
+        self.assertEqual(dialog.comment.toPlainText(), 'Keep draft')
+
+    def test_viewer_can_copy_all_with_shortcuts_without_visual_wrap_characters(self):
+        link = 'https://example.test/' + 'x' * 80
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body=f'- [x] Done\r\n- [ ] {link}')
+        dialog = self.open_comments(can_edit=False)
+        history = dialog.comments
+        history.setFocus()
+        QTest.keyClick(history, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(len(history.selectedItems()), 2)
+        QTest.keyClick(history, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.app.clipboard().text(), f'Done\n{link}')
+        self.assertTrue(self.comment_button(dialog, 'Copy as text').isEnabled())
+
+    def test_copy_selected_rows_in_display_order_and_reset_after_post(self):
+        body = '- [ ] First\n- [x] Second\n- [ ] Third'
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body=body)
+        dialog = self.open_comments()
+        history = dialog.comments
+        for row in (3, 1):
+            point = history.visualItemRect(history.item(row)).center()
+            QTest.mouseClick(history.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, point)
+        QTest.keyClick(history, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.app.clipboard().text(), 'First\nThird')
+        dialog.comment.setPlainText('New note')
+        dialog.post_button.click()
+        self.assertFalse(self.comment_button(dialog, 'Copy as text').isEnabled())
+        QTest.keyClick(history, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.app.clipboard().text(), 'First\nThird')
+
+    def test_empty_history_disables_copy_actions_and_leaves_draft_shortcuts_alone(self):
+        dialog = self.open_comments()
+        self.assertFalse(self.comment_button(dialog, 'Select all').isEnabled())
+        self.assertFalse(self.comment_button(dialog, 'Copy as text').isEnabled())
+        dialog.comment.setPlainText('Draft only')
+        QTest.keyClick(dialog.comment, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(dialog.comment, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.app.clipboard().text(), 'Draft only')
+        dialog.post_button.click()
+        self.assertTrue(self.comment_button(dialog, 'Select all').isEnabled())
+
+    def test_shift_drag_selects_a_range_without_reordering(self):
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='One\nTwo\nThree')
+        original = self.snapshot
+        history = self.open_comments().comments
+        history.setCurrentRow(1)
+        start = history.visualItemRect(history.item(2)).center()
+        end = history.visualItemRect(history.item(3)).center()
+        QTest.mousePress(history.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, start)
+        QTest.mouseMove(history.viewport(), end)
+        QTest.mouseRelease(history.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, end)
+        self.assertIs(self.snapshot, original)
+        self.assertEqual(len(history.selectedItems()), 3)
 
     def drag_row(self, history, source, target):
         start = history.visualItemRect(history.item(source)).center()

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.errors import WorkspaceError
-from .comments import CommentComposer, CommentHistory
+from .comments import CommentComposer, CommentHistory, CommentSelectionBar
 from .confirmation import confirmed_delete
 from .fields import ItemFields
 from .model import CHILD_KINDS, KIND_LABELS, item_path
@@ -155,6 +155,7 @@ class ItemDialog(QDialog):
         if self._can_edit:
             self.comments.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             self.comments.customContextMenuRequested.connect(self._comment_menu)
+        layout.addWidget(CommentSelectionBar(self.comments))
         layout.addWidget(self.comments, 1)
         composer = CommentComposer()
         self.comment = composer.editor
