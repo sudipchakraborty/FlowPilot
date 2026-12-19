@@ -21,7 +21,7 @@ class ReorderableList(QListWidget):
         self._group_for_row = group_for_row
         self._source = None
         self._indicator = None
-        self._scroll_timer = QTimer(self, interval=40)
+        self._scroll_timer = QTimer(self, interval=90)
         self._scroll_timer.timeout.connect(self._scroll_at_edge)
         self.model().modelAboutToBeReset.connect(self._cancel_drag)
 
@@ -49,6 +49,9 @@ class ReorderableList(QListWidget):
 
     def _target(self, point):
         """! Only other rows in the same group can receive the dragged row."""
+        # Qt can resolve offscreen items even after the pointer leaves the list.
+        if not self.viewport().rect().contains(point):
+            return None
         target = self.itemAt(point)
         if (target is not None and target is not self._source
                 and self._group_for_row(target) == self._group_for_row(self._source)):
@@ -93,6 +96,10 @@ class ReorderableList(QListWidget):
             self._indicator = None
             self.viewport().update()
         self._source = None
+
+    def hideEvent(self, event):
+        self._cancel_drag()
+        super().hideEvent(event)
 
     def keyPressEvent(self, event):
         if self._source is not None and event.key() == Qt.Key.Key_Escape:

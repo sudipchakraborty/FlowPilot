@@ -187,15 +187,13 @@ class CommentHistory(ReorderableList):
     @param save_check Optional callback receiving comment ID, line number and checked state.
         Return True on success.
     @param reorder Optional callback receiving comment ID, source line and final line.
+        Reload history and return True after a successful write.
     """
 
     def __init__(self, save_check=None, parent=None, *, reorder=None):
         super().__init__(parent, group_for_row=self._comment_id if reorder else None)
-        if reorder:
-            self.move_requested.connect(lambda source, target: reorder(
-                *self.item(source).data(Qt.ItemDataRole.UserRole),
-                self.item(target).data(Qt.ItemDataRole.UserRole)[1],
-            ))
+        self._reorder = reorder
+        self.move_requested.connect(self._move_line)
         self._save_check = save_check
         self.setAccessibleName('Saved comments')
         self.setWordWrap(True)
@@ -212,6 +210,13 @@ class CommentHistory(ReorderableList):
         location = row.data(Qt.ItemDataRole.UserRole)
         return location[0] if location is not None else None
 
+    def _move_line(self, source, target):
+        """! Translate display rows to line numbers before the history is refreshed."""
+        comment_id, line = self.item(source).data(Qt.ItemDataRole.UserRole)
+        _, to_line = self.item(target).data(Qt.ItemDataRole.UserRole)
+        if self._reorder(comment_id, line, to_line):
+            self.setCurrentRow(target)
+
     def load(self, entries):
         """! Replace history with an iterable of (comment ID, time label, body) tuples."""
         with QSignalBlocker(self):
@@ -225,14 +230,15 @@ class CommentHistory(ReorderableList):
                 header.setForeground(self.palette().link())
                 header.setSizeHint(QSize(0, self.fontMetrics().height() + 14))
                 self.addItem(header)
-                for index, line in enumerate(body.split('\n')):
+                lines = body.split('\n')
+                for index, line in enumerate(lines):
                     checked = checkbox_state(line)
                     text = line.rstrip('\r')
                     row = QListWidgetItem()
                     flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
                     if text.strip():
                         row.setData(Qt.ItemDataRole.UserRole, (comment_id, index))
-                        if self._group_for_row and '\n' in body:
+                        if self._reorder and len(lines) > 1:
                             row.setToolTip('Drag up or down to reorder lines in this comment.')
                     if checked is not None:
                         text = text[len(CHECKED):]
