@@ -148,7 +148,10 @@ class ItemDialog(QDialog):
     def _make_comments_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        self.comments = CommentHistory(self._save_check if self._can_edit else None)
+        self.comments = CommentHistory(
+            self._save_check if self._can_edit else None,
+            reorder=self._reorder_comment_line if self._can_edit else None,
+        )
         if self._can_edit:
             self.comments.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             self.comments.customContextMenuRequested.connect(self._comment_menu)
@@ -287,16 +290,28 @@ class ItemDialog(QDialog):
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.comments.viewport().mapToGlobal(point))
 
+    def _reorder_comment_line(self, comment_id, line, to_line):
+        """! Save a row's new position without reloading the draft or item fields."""
+        self._change_comment_line({
+            'type': 'reorderCommentLine', 'id': self._item_id, 'commentId': comment_id,
+            'line': line, 'toLine': to_line,
+        }, self.comments.currentRow() + to_line - line)
+
     def _move_comment_line(self, comment_id, line, project_id):
-        scroll = self.comments.verticalScrollBar()
-        previous = scroll.value()
-        if self._can_edit and self._write_action({
+        self._change_comment_line({
             'type': 'moveCommentLine', 'id': self._item_id, 'commentId': comment_id,
             'line': line, 'projectId': project_id,
-        }):
+        })
+
+    def _change_comment_line(self, action, selected_row=None):
+        scroll = self.comments.verticalScrollBar()
+        previous = scroll.value()
+        if self._can_edit and self._write_action(action):
             self._refresh_comments()
             self.comments.doItemsLayout()  # Restore the scroll position after Qt has sized the new rows.
             scroll.setValue(previous)
+            if selected_row is not None:
+                self.comments.setCurrentRow(selected_row)
 
     def _navigate_parent(self):
         self._navigate(self._current_item()['parentId'])

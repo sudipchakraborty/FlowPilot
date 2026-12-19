@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.comment_text import CHECKED, MAX_COMMENT_UNITS, UNCHECKED, checkbox_state
+from .row_reorder import ReorderableList
 
 
 _Marker = QTextBlockFormat.MarkerType
@@ -180,15 +181,21 @@ class _CommentDelegate(QStyledItemDelegate):
         return QSize(min(size.width(), width), size.height())
 
 
-class CommentHistory(QListWidget):
+class CommentHistory(ReorderableList):
     """! Display literal comments with native checkboxes and rollback on write failure.
 
     @param save_check Optional callback receiving comment ID, line number and checked state.
-        Return True on success. Omit the callback to display a read-only list.
+        Return True on success.
+    @param reorder Optional callback receiving comment ID, source line and final line.
     """
 
-    def __init__(self, save_check=None, parent=None):
-        super().__init__(parent)
+    def __init__(self, save_check=None, parent=None, *, reorder=None):
+        super().__init__(parent, group_for_row=self._comment_id if reorder else None)
+        if reorder:
+            self.move_requested.connect(lambda source, target: reorder(
+                *self.item(source).data(Qt.ItemDataRole.UserRole),
+                self.item(target).data(Qt.ItemDataRole.UserRole)[1],
+            ))
         self._save_check = save_check
         self.setAccessibleName('Saved comments')
         self.setWordWrap(True)
@@ -199,6 +206,11 @@ class CommentHistory(QListWidget):
                            'QListWidget::indicator:unchecked { border: 1px solid palette(link); '
                            'border-radius: 2px; width: 12px; height: 12px; }')
         self.itemChanged.connect(self._changed)
+
+    @staticmethod
+    def _comment_id(row):
+        location = row.data(Qt.ItemDataRole.UserRole)
+        return location[0] if location is not None else None
 
     def load(self, entries):
         """! Replace history with an iterable of (comment ID, time label, body) tuples."""
@@ -220,6 +232,8 @@ class CommentHistory(QListWidget):
                     flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
                     if text.strip():
                         row.setData(Qt.ItemDataRole.UserRole, (comment_id, index))
+                        if self._group_for_row and '\n' in body:
+                            row.setToolTip('Drag up or down to reorder lines in this comment.')
                     if checked is not None:
                         text = text[len(CHECKED):]
                         row.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
