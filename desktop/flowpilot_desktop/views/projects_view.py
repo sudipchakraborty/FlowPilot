@@ -266,4 +266,3 @@ class ProjectsView(QWidget):
         if source is not None and target is not None and source.parent() is target:
             target.setExpanded(True)
             self.project_list.scrollToItem(source)
-
