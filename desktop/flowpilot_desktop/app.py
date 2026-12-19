@@ -766,9 +766,13 @@ class WorkspaceWindow(QMainWindow):
             "priority": priority or "medium",
         }
         initial.update(defaults or {})
-        ItemDialog(
+        dialog = ItemDialog(
             self.snapshot, self._dialog_dispatch(), defaults=initial, fixed_parent_id=fixed_parent_id, parent=self,
-        ).exec()
+        )
+        if (dialog.exec() == QDialog.DialogCode.Accepted and self.project_id is not None
+                and fixed_parent_id is not None and dialog.fields.kind.currentData() == "project"):
+            # An open project's work list stops at subproject boundaries.
+            self.statusBar().showMessage("Subproject created. Open Projects to see it in the tree.", 7000)
 
     def create_child_item(self, parent_id):
         """! Open the new-item form with the supplied parent fixed."""

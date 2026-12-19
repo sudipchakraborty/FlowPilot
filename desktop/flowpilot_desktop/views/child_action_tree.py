@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QEvent, QRect, Qt, Signal
 from PySide6.QtGui import QPen
-from PySide6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QTreeWidget
+from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QTreeWidget
 
 
 class _NameDelegate(QStyledItemDelegate):
@@ -20,6 +20,9 @@ class _NameDelegate(QStyledItemDelegate):
             content.rect.setLeft(button.right() + 1)
         super().paint(painter, content, index)
         painter.save()
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(button.left(), option.rect.top(), button.width(), option.rect.height(),
+                             option.palette.highlight())
         painter.translate(button.toRectF().center())
         painter.setPen(QPen(option.palette.link().color(), 2))
         painter.drawLine(-4, 0, 4, 0)
@@ -63,13 +66,13 @@ class ChildActionTree(QTreeWidget):
         return index if self.child_button_rect(index).contains(point) else None
 
     def viewportEvent(self, event):
-        if event.type() in (QEvent.Type.ToolTip, QEvent.Type.MouseButtonDblClick):
-            index = self._button_at(event.pos())
-            if index is not None:
-                if event.type() == QEvent.Type.ToolTip:
-                    QToolTip.showText(event.globalPos(), "Add child item or subproject",
-                                      self.viewport(), self.child_button_rect(index))
+        if event.type() == QEvent.Type.ToolTip:
+            button = self.child_button_rect(self.indexAt(event.pos()))
+            if button.contains(event.pos()):
+                QToolTip.showText(event.globalPos(), "Add child item or subproject", self.viewport(), button)
                 return True
+        if event.type() == QEvent.Type.MouseButtonDblClick and self._button_at(event.position().toPoint()) is not None:
+            return True
         return super().viewportEvent(event)
 
     def mouseMoveEvent(self, event):
