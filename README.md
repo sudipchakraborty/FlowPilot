@@ -40,6 +40,20 @@ The launcher installs the Qt and TLS dependencies into a project-local virtual e
 
 On first launch, FlowPilot copies `data/workspace.json` into `data/desktop-workspace.json` if a browser workspace exists. Otherwise, the desktop workspace starts empty. Changes made through the desktop and browser apps are saved to their own files after that copy. To start a separate desktop workspace, use `-Workspace` with a new JSON path. Use `-ImportFrom` with `-Workspace` to copy an existing snapshot to that new path.
 
+#### Open the same source from the desktop and VS Code
+
+On a development PC, run this once after the home workspace exists. It sets the **FlowPilot** desktop icon to open this checkout through `Run-Desktop.ps1`. Add `-Library "D:\Example\desktop-workspace.json"` for a different existing home file.
+
+```powershell
+.\Run-Desktop.ps1 -DesktopShortcut -PrepareOnly
+```
+
+After editing or pulling code, close FlowPilot and reopen the icon to load the updated source and restore the last workspace. The launcher also checks for changed dependencies. The Start menu keeps opening the installed release. Open only one copy of a library at a time.
+
+Setup can create a missing icon or replace an installer shortcut pointing to the same library. Other shortcuts stay untouched. If an MSI puts the same library shortcut back, the next ordinary `.\Run-Desktop.ps1` launch repairs it. This setting is local to the Windows user and does not enable Git sync. To switch back, remove `%LOCALAPPDATA%\FlowPilot\source-shortcut.json` and copy the installed FlowPilot shortcut from the Start menu to the desktop.
+
+#### Build a Windows package
+
 To build the standalone EXE and the MSI from source, use 64-bit Python 3.11–3.14 and .NET SDK 9 or newer on Windows x64. Run `.\Build-Desktop.ps1` from the repository root. The script installs its build tools locally, uses the version in `package.json` by default, and writes both files to `desktop\dist\`. It bundles the empty workspace template and the FlowPilot logo. Keep your working data and exports separate from the source files.
 
 If your existing shortcuts open a custom library, build with `.\Build-Desktop.ps1 -UpgradeLibrary .\data\desktop-workspace.json`, substituting your actual home file. Close FlowPilot normally when ready to update and run **FlowPilot-Update-This-PC.msi**. Its desktop and Start menu shortcuts include the absolute path of that library. The library's contents stay on the computer. Use **FlowPilot-Setup.msi** for other computers.

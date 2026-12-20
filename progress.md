@@ -277,3 +277,16 @@ The desktop app uses Qt Widgets through PySide6. Its Python core owns workspace 
 - All 407 desktop tests and 22 browser tests passed. Verified simulated submission from the form with the local settings and verified the installed app path separately. Git ignores the file and a check of tracked and unignored files found no copy of the supplied password.
 - A separate live delivery test through the desktop support service returned SMTP 250. Confirmed the matching message in the support inbox. No attachment or workspace content was sent.
 - Before publishing, reran 74 desktop tests covering support, project menus, SMTP, notifications and source publishing, plus all 22 browser tests. All passed. The commit includes the Support implementation and documentation for adding children at any project level. Local credentials and editor preferences stay outside Git.
+
+## 2026-12-19 - FlowPilot source pull
+
+- Fast-forwarded main from 949c26c to 0bd6338. The incoming commit adds source sync across PCs and updates desktop list editing, comment handling and progress indicators. Verified that local main matched the live origin/main after the pull. No setup scripts or application tests were run.
+
+## 2026-12-20 - Keep the Windows desktop icon aligned with VS Code
+
+- The desktop icon still opened the installed 0.1.5 EXE after the source pull. Both copies pointed to the same home library. Added `Run-Desktop.ps1 -DesktopShortcut -PrepareOnly` for one-time setup and `-Library` for restoring an existing library. The icon now runs the checkout's launcher, including its dependency check. Close and reopen FlowPilot to load subsequent source changes.
+- The launcher records the opt-in under `%LOCALAPPDATA%\FlowPilot\source-shortcut.json`. A normal source run repairs a matching library-specific installer shortcut if an MSI puts it back. Other applications, checkouts and libraries are left alone. The README covers setup and reversal. This is independent of automatic code publishing and the signed release feed.
+- Applied the setting on this PC and backed up the original link to `%LOCALAPPDATA%\FlowPilot\FlowPilot.lnk.bak`. Launched the real redirected desktop shortcut and verified a responding native window from the checkout with `--library` pointing to the existing home file. The icon was retained. The installed EXE, Start menu link and all 19 data JSON files had unchanged hashes after launch.
+- `desktop/tests/test_desktop_shortcut.py` exercises Windows links on a temporary desktop, including a source edit after setup, an installer reset, repeated launches and conflicts. Also checked a new shortcut with a custom library path containing spaces and symbols, repeated setup, and rejection of conflicting launch options.
+- All 365 desktop tests and 22 browser tests passed on this PC. The desktop shortcut was verified on Windows. The MSI reset was simulated using a real temporary link, without reinstalling the app.
+- Before publishing, rebased the shortcut fix onto `117a98c` and retained both sets of progress notes. All eight shortcut, Windows launch and source policy tests passed on the combined checkout. The full suite results above predate that rebase.
