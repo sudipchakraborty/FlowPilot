@@ -53,6 +53,7 @@ class WorkspaceMenuBar(QMenuBar):
         self.edit_menu = edit_menu = self._add_menu("&Edit")
         self._edit_project = self._add_action(edit_menu, "Edit project", commands["edit_project"])
         self._search = self._add_action(edit_menu, "Search workspace", commands["search"], "Ctrl+K")
+        self._mailing_list = self._add_action(edit_menu, "Mailing List…", commands["mailing_list"])
         self._settings = self._add_action(edit_menu, "Workspace settings", commands["settings"])
         self.superuser_action = None
         if "superuser" in commands:
@@ -120,6 +121,9 @@ class WorkspaceMenuBar(QMenuBar):
         self._themes[theme].setChecked(True)
         self._edit_project.setEnabled(project_selected and can_read)
         self._search.setEnabled(can_read)
+        self._mailing_list.setEnabled(can_read)
+        self._views["progress"].setVisible(project_selected and can_read)
+        self._views["documents"].setVisible(project_selected and can_read)
         self._support.setEnabled(can_read)
         self._export.setEnabled(can_read)
         self._new_item.setEnabled(can_edit)

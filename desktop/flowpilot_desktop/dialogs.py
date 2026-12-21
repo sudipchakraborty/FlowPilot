@@ -189,7 +189,7 @@ class WorkspaceSettingsDialog(QDialog):
         self.resize(min(width, available.width() - 32), min(height, available.height() - 64))
         self.dispatch = dispatch
         column = QVBoxLayout(self)
-        tabs = QTabWidget()
+        self.tabs = tabs = QTabWidget()
         column.addWidget(tabs)
 
         general = QWidget()

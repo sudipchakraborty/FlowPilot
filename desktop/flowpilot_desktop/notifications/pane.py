@@ -55,10 +55,10 @@ class NotificationSettingsPane(QWidget):
         relay_fields.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         if open_owner_recovery is not None:
             guidance = ("Your linked sign-in uses the email settings in your original workspace. "
-                        "The settings below apply to this workspace’s local accounts and notifications.")
+                        "These settings apply to local accounts, project reports and notifications in this workspace.")
         else:
             guidance = ("Use your mail provider’s SMTP settings. Reset codes go to the recovery email "
-                        "in each user’s profile. Notification rules can stay off.")
+                        "in each user’s profile. Progress Info reports work with notification rules off.")
         guide = text_label(guidance, "muted")
         guide.setWordWrap(True)
         relay_fields.addRow(guide)
@@ -220,7 +220,7 @@ class NotificationSettingsPane(QWidget):
         self.password.setPlaceholderText("Saved on this computer · type to replace" if self._has_password
                                          else "Password or app password")
         if not secure:
-            hint = "Password recovery requires STARTTLS or TLS. Plain SMTP only supports unauthenticated notifications."
+            hint = "Password recovery requires STARTTLS or TLS. Plain SMTP supports reports and alerts without a login."
         elif not can_save:
             hint = f"Windows Credential Manager is unavailable. For SMTP sign-in, set {SMTP_PASSWORD_ENV} on this host."
         elif self._has_password:

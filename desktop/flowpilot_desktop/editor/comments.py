@@ -1,16 +1,17 @@
 """! Native list editing and saved checklists using portable plain-text comments."""
 
-import re
 from functools import partial
 
-from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QDate, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QKeySequence, QTextBlockFormat, QTextCursor, QTextListFormat
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QTextEdit, QToolButton,
-    QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget,
 )
 
-from ..core.comment_text import CHECKED, MAX_COMMENT_UNITS, UNCHECKED, checkbox_state
+from ..core.comment_text import CHECKED, MAX_COMMENT_UNITS, UNCHECKED, checkbox_state, is_dated_stamp
+from .fields import OptionalDate
+from .note_delegate import DATE_ROLE, NoteDelegate
 from .row_reorder import ReorderableList
 
 
@@ -113,6 +114,8 @@ class CommentComposer(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         toolbar = QHBoxLayout()
+        self.setStyleSheet('QToolButton:checked { background: palette(highlight); '
+                           'color: palette(link); border-color: palette(link); }')
         for title, symbol, tip in (
             ('Text', 'Aa', 'Remove list formatting'),
             ('Checklist', '☑', 'Make a checklist. Click a box or press Ctrl+Space to check it.'),
@@ -124,15 +127,29 @@ class CommentComposer(QWidget):
             button.setAccessibleName(title)
             button.setToolTip(tip)
             button.setCheckable(True)
-            button.setStyleSheet('QToolButton:checked { background: palette(highlight); '
-                                 'color: palette(link); border-color: palette(link); }')
             button.clicked.connect(partial(self.editor.format_lines, title))
             toolbar.addWidget(button)
             self.formats[title] = button
+        self.dated = QToolButton()
+        self.dated.setText('Dated')
+        self.dated.setAccessibleName('Dated')
+        self.dated.setToolTip('Choose a date for this update. Combine it with text or any list.')
+        self.dated.setCheckable(True)
+        toolbar.addWidget(self.dated)
         toolbar.addStretch()
         layout.addLayout(toolbar)
-        layout.addWidget(self.editor)
-        footer = QHBoxLayout()
+        entry = QHBoxLayout()
+        self.date_field = OptionalDate('Note date', date_format='dd.MM.yyyy', compact=True)
+        self.date_field.editor.setToolTip('Type DD.MM.YYYY or choose a date from the calendar')
+        self.date_field.editor.returnPressed.connect(self.editor.setFocus)
+        self.date_field.set_value(QDate.currentDate().toString(self.date_field.date_format))
+        self.date_field.hide()
+        self.dated.toggled.connect(self.date_field.setVisible)
+        self.dated.clicked.connect(self._focus_entry)
+        entry.addWidget(self.date_field, 0, Qt.AlignmentFlag.AlignTop)
+        entry.addWidget(self.editor, 1)
+        layout.addLayout(entry, 1)
+        self.footer = footer = QHBoxLayout()
         self.counter = QLabel()
         self.counter.setProperty('role', 'muted')
         footer.addWidget(self.counter)
@@ -148,37 +165,56 @@ class CommentComposer(QWidget):
         self.editor.post_requested.connect(self.post.click)
         self.editor.textChanged.connect(self._refresh)
         self.editor.cursorPositionChanged.connect(self._show_format)
+        self.date_field.changed.connect(self._refresh)
+        self.dated.toggled.connect(self._refresh)
         self._refresh()
+
+    def _focus_entry(self, dated):
+        if dated:
+            self.date_field.editor.setFocus()
+            self.date_field.editor.selectAll()
+        else:
+            self.editor.setFocus()
+
+    def note_date(self):
+        """! Return the chosen ISO day, an empty string for invalid input, or None when off."""
+        if self.dated.isChecked():
+            return self.date_field.date().toString(Qt.DateFormat.ISODate)
+        return None
+
+    def draft_date(self):
+        """! Keep partially typed dates with their drafts, including an empty field."""
+        return self.date_field.editor.text() if self.dated.isChecked() else None
+
+    def set_draft_date(self, value):
+        """! Restore the exact date text or default to today for a fresh note."""
+        default = QDate.currentDate().toString(self.date_field.date_format)
+        self.date_field.set_value(default if value is None else value)
+        self.dated.setChecked(value is not None)
+
+    def set_labels(self, prompt, action):
+        """! Customize the editor prompt and action while retaining native list behavior."""
+        self.editor.setAccessibleName(prompt)
+        self.post.setText(action)
+        self._show_format()
 
     def _show_format(self):
         cursor = self.editor.textCursor()
         selected = _kind(self.editor.document().findBlock(cursor.selectionStart()))
-        self.editor.setPlaceholderText('Write a comment' if selected == 'Text' else '')
+        self.editor.setPlaceholderText(self.editor.accessibleName() if selected == 'Text' else '')
         for name, button in self.formats.items():
             button.setChecked(name == selected)
 
     def _refresh(self):
         self._show_format()
+        if self.note_date() == '':
+            self.counter.setText('Invalid date · DD.MM.YYYY')
+            self.post.setEnabled(False)
+            return
         size = len(self.editor.body().encode('utf-16-le', errors='surrogatepass')) // 2
         self.counter.setText(f'{size:,} / {self._limit:,}' if size <= self._limit else
                              f'Remove {size - self._limit:,} characters')
         self.post.setEnabled(0 < size <= self._limit)
-
-
-class _CommentDelegate(QStyledItemDelegate):
-    """! Wrap long IDs and URLs for display without changing their stored or copied text."""
-
-    def displayText(self, value, locale):
-        text = super().displayText(value, locale)
-        return re.sub(r'\S{32,}', lambda match: '\u200b'.join(match[0]), text)
-
-    def sizeHint(self, option, index):
-        width = self.parent().viewport().width()
-        sized = QStyleOptionViewItem(option)
-        # Reserve space for row padding and a scrollbar before computing wrap height.
-        sized.rect.setWidth(max(48, width - 30))
-        size = super().sizeHint(sized, index)
-        return QSize(min(size.width(), width), size.height())
 
 
 class CommentHistory(ReorderableList):
@@ -203,7 +239,7 @@ class CommentHistory(ReorderableList):
         self.setWordWrap(True)
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
-        self.setItemDelegate(_CommentDelegate(self))
+        self.setItemDelegate(NoteDelegate(self))
         self.setStyleSheet('QListWidget::item { padding: 3px 6px; }'
                            'QListWidget::indicator:unchecked { border: 1px solid palette(link); '
                            'border-radius: 2px; width: 12px; height: 12px; }')
@@ -221,19 +257,23 @@ class CommentHistory(ReorderableList):
         if self._reorder(comment_id, line, to_line):
             self.setCurrentRow(target)
 
-    def load(self, entries):
+    def load(self, entries, *, empty_text='No comments yet.'):
         """! Replace history with an iterable of (comment ID, time label, body) tuples."""
         with QSignalBlocker(self):
             self.clear()
+            self._start_rows = {}
             for comment_id, stamp, body in entries:
-                header = QListWidgetItem(stamp)
-                header.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                font = header.font()
-                font.setBold(True)
-                header.setFont(font)
-                header.setForeground(self.palette().link())
-                header.setSizeHint(QSize(0, self.fontMetrics().height() + 14))
-                self.addItem(header)
+                self._start_rows[comment_id] = self.count()
+                dated = is_dated_stamp(stamp)
+                if not dated:
+                    header = QListWidgetItem(stamp)
+                    header.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    font = header.font()
+                    font.setBold(True)
+                    header.setFont(font)
+                    header.setForeground(self.palette().link())
+                    header.setSizeHint(QSize(0, self.fontMetrics().height() + 14))
+                    self.addItem(header)
                 lines = body.split('\n')
                 for index, line in enumerate(lines):
                     checked = checkbox_state(line)
@@ -243,7 +283,7 @@ class CommentHistory(ReorderableList):
                     if text.strip():
                         row.setData(Qt.ItemDataRole.UserRole, (comment_id, index))
                         if self._reorder and len(lines) > 1:
-                            row.setToolTip('Drag up or down to reorder lines in this comment.')
+                            row.setToolTip('Drag up or down to reorder lines in this update.')
                     if checked is not None:
                         text = text[len(CHECKED):]
                         row.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
@@ -252,15 +292,23 @@ class CommentHistory(ReorderableList):
                             flags |= Qt.ItemFlag.ItemIsUserCheckable
                     elif text.startswith('- '):
                         text = '•  ' + text[2:]
+                    if dated:
+                        row.setData(DATE_ROLE, (stamp if index == 0 else '', index == len(lines) - 1))
+                        row.setData(Qt.ItemDataRole.AccessibleTextRole, f'{stamp} {text}')
                     row.setText(text)
                     row.setFlags(flags)
                     self.addItem(row)
             has_comments = bool(self.count())
             if not has_comments:
-                empty = QListWidgetItem('No comments yet.')
+                empty = QListWidgetItem(empty_text)
                 empty.setFlags(Qt.ItemFlag.NoItemFlags)
                 self.addItem(empty)
         self.reloaded.emit(has_comments)
+
+    def reveal_note(self, comment_id):
+        """! Show the newly saved update even when its chosen date places it further down."""
+        if comment_id in self._start_rows:
+            self.scrollToItem(self.item(self._start_rows[comment_id]), self.ScrollHint.PositionAtTop)
 
     def copy_as_text(self):
         """! Copy the selected body lines in display order, without dates or checkbox formatting."""
@@ -311,20 +359,24 @@ class CommentSelectionBar(QWidget):
         self._status.setProperty('role', 'muted')
         layout.addWidget(self._status, 1)
         select = QPushButton('Select all')
-        select.setToolTip('Select all saved comment lines (Ctrl+A)')
+        select.setToolTip('Select all saved lines (Ctrl+A)')
         select.clicked.connect(self._select_all)
         self._copy = QPushButton('Copy as text')
         self._copy.setToolTip('Copy selected lines without dates or checkboxes (Ctrl+C)')
         self._copy.clicked.connect(history.copy_as_text)
         for button in (select, self._copy):
-            button.setAutoDefault(False)
-            button.setStyleSheet('QPushButton { padding: 2px 9px; min-height: 19px; }')
-            layout.addWidget(button)
+            self.add_button(button)
         history.reloaded.connect(select.setEnabled)
         history.reloaded.connect(self._refresh)
         history.itemSelectionChanged.connect(self._refresh)
         history.copied.connect(lambda: self._status.setText('Copied as plain text'))
         self._refresh()
+
+    def add_button(self, button):
+        """! Place an additional host action alongside the history controls."""
+        button.setAutoDefault(False)
+        button.setStyleSheet('QPushButton { padding: 2px 9px; min-height: 19px; }')
+        self.layout().addWidget(button)
 
     def _select_all(self):
         self._history.setFocus()
@@ -333,4 +385,4 @@ class CommentSelectionBar(QWidget):
     def _refresh(self):
         count = len(self._history.selectedItems())
         self._copy.setEnabled(bool(count))
-        self._status.setText(f'{count} selected' if count else 'Saved comments')
+        self._status.setText(f'{count} selected' if count else self._history.accessibleName())

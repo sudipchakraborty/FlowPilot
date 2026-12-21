@@ -7,10 +7,11 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from .comment_text import MAX_COMMENT_UNITS, reorder_line, set_checkbox, take_line
+from .document_links import DOCUMENT_LINK_ACTIONS, change_document_links
 from .errors import WorkspaceError
 from .schema import (
     KINDS, MAX_SAFE_INTEGER, MEMBER_DETAIL_FIELDS, PRIORITIES, Snapshot,
-    is_bounded_text, is_color, is_date, validate_scheduling,
+    is_bounded_text, is_color, is_date, is_note_date, validate_scheduling,
 )
 
 
@@ -223,12 +224,41 @@ def _delete_item(state: Snapshot, action: dict, now: str) -> None:
     _add_activity(state, now, "deleted", item["title"], detail + ".", item["id"], project_ids)
 
 
+def _comment_record(action: dict, now: str) -> dict:
+    """! Store an optional calendar date separately from the actual posting time."""
+    body = _read_text(action.get("body"), "Comment", MAX_COMMENT_UNITS)
+    comment = {"id": str(uuid4()), "body": body, "createdAt": now}
+    if "noteDate" in action:
+        if not is_note_date(action["noteDate"]):
+            raise WorkspaceError("Note date must be a valid date in YYYY-MM-DD format.")
+        comment["noteDate"] = action["noteDate"]
+    return comment
+
+
 def _add_comment(state: Snapshot, action: dict, now: str) -> None:
     item = _get_record(state["items"], action.get("id"), "Work item")
-    body = _read_text(action.get("body"), "Comment", MAX_COMMENT_UNITS)
-    item["comments"].append({"id": str(uuid4()), "body": body, "createdAt": now})
+    item["comments"].append(_comment_record(action, now))
     item["updatedAt"] = now
     _add_activity(state, now, "commented", item["title"], f"Commented on {item['key']}.", item["id"])
+
+
+def _import_comments(state: Snapshot, action: dict, now: str) -> None:
+    """! Add a reviewed selection in one revision. Recheck source IDs at commit time per item."""
+    item = _get_record(state["items"], action.get("id"), "Work item")
+    entries = action.get("comments")
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 120:
+        raise WorkspaceError("Choose between 1 and 120 notes to import at once.")
+    seen = {record.get("sourceId") for record in item["comments"]}
+    for entry in entries:
+        _require_record(entry, "Imported comment")
+        source = _read_text(entry.get("sourceId"), "Comment source", 300)
+        if source in seen:
+            raise WorkspaceError("A selected comment has already been added. Fetch the latest list and try again.")
+        seen.add(source)
+        item["comments"].append({**_comment_record(entry, now), "sourceId": source})
+    item["updatedAt"] = now
+    detail = f"Imported {len(entries)} {'note' if len(entries) == 1 else 'notes'} on {item['key']}."
+    _add_activity(state, now, "commented", item["title"], detail, item["id"])
 
 
 def _set_comment_check(state: Snapshot, action: dict, now: str) -> None:
@@ -262,8 +292,13 @@ def _move_comment_line(state: Snapshot, action: dict, now: str) -> None:
     if remaining.strip():
         moved = deepcopy(comment)
         moved["id"] = str(uuid4())
+        # A single moved line is not the complete source comment in the target.
+        moved.pop("sourceId", None)
         comment["body"] = remaining
     else:
+        if comment.get("sourceId") and any(record.get("sourceId") == comment["sourceId"]
+                                           for record in target["comments"]):
+            raise WorkspaceError("This imported comment is already in the destination project.")
         source["comments"].remove(comment)
         moved = comment
         if _find_record(target["comments"], moved["id"]):
@@ -274,6 +309,15 @@ def _move_comment_line(state: Snapshot, action: dict, now: str) -> None:
     scopes = _project_ids(items, source["id"]) + _project_ids(items, target["id"])
     detail = f"Moved a comment line from {source['title']} ({source['key']}) to {target['title']} ({target['key']})."
     _add_activity(state, now, "moved", target["title"], detail, target["id"], list(dict.fromkeys(scopes)))
+
+
+def _edit_document_links(state: Snapshot, action: dict, now: str) -> None:
+    """! Record a single activity entry per change, without retaining old file paths."""
+    item = _get_record(state["items"], action.get("id"), "Work item")
+    detail = change_document_links(item, action)
+    if detail:
+        item["updatedAt"] = now
+        _add_activity(state, now, "updated", item["title"], detail, item["id"])
 
 
 def _update_workspace(state: Snapshot, action: dict, now: str) -> None:
@@ -317,8 +361,10 @@ def _save_member(state: Snapshot, action: dict, now: str) -> None:
 
 
 _COMMANDS = {
+    **dict.fromkeys(DOCUMENT_LINK_ACTIONS, _edit_document_links),
     "createItem": _create_item, "updateItem": _update_item, "moveItem": _move_item,
     "deleteItem": _delete_item, "addComment": _add_comment, "setCommentCheck": _set_comment_check,
+    "importComments": _import_comments,
     "moveCommentLine": _move_comment_line, "reorderCommentLine": _reorder_comment_line,
     "updateWorkspace": _update_workspace, "saveStatus": _save_status, "saveMember": _save_member,
 }

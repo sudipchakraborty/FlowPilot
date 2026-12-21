@@ -10,6 +10,11 @@ UNCHECKED = "- [ ] "
 CHECKED = "- [x] "
 
 
+def is_dated_stamp(stamp: str) -> bool:
+    """! Identify a chosen calendar date in the shared screen and PDF display format."""
+    return re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}:", stamp) is not None
+
+
 def checkbox_state(line: str) -> bool | None:
     """! Return True for a checked item, False for an open item and None for ordinary text."""
     prefix = line[:len(CHECKED)].lower()

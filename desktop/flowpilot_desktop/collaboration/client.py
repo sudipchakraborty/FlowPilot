@@ -245,5 +245,11 @@ class _RemoteAttachments:
         except (KeyError, TypeError, ValueError) as error:
             raise _protocol_error() from error
 
+    def rename(self, item_id, attachment_id, name):
+        """! Rename on the host and return its updated metadata without transferring file bytes."""
+        return self._workspace._request("/attachments/rename", {
+            "itemId": item_id, "attachmentId": attachment_id, "name": name,
+        })
+
     def remove(self, item_id, attachment_id):
         return self._workspace._request("/attachments/remove", {"itemId": item_id, "attachmentId": attachment_id})

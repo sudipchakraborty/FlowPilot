@@ -11,13 +11,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..core.errors import WorkspaceError
+from ..core.filenames import validate_document_name as validate_attachment_name
 from ..core.json_file import write_json_atomically
 
 
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 _ATTACHMENT_ID = re.compile(r"[0-9a-f]{32}")
-_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f\ud800-\udfff]')
-_RESERVED_NAME = re.compile(r"CON(?:IN\$|OUT\$)?|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]")
 _RECORD_FILE = "metadata.json"
 _CONTENT_FILE = "content"
 
@@ -26,16 +25,6 @@ def attachment_root(workspace_path: Path | str) -> Path:
     """! Return the local attachment directory associated with a workspace file."""
     workspace = Path(workspace_path).expanduser().resolve()
     return workspace.with_name(f"{workspace.name}.attachments")
-
-
-def validate_attachment_name(name: object) -> str:
-    """! Check that an original filename is safe on local and LAN clients."""
-    if (not isinstance(name, str) or not 1 <= len(name) <= 255
-            or not name.strip() or name.endswith((".", " ")) or _UNSAFE_NAME.search(name)
-            or len(name.encode("utf-16-le")) > 510
-            or _RESERVED_NAME.fullmatch(name.split(".", 1)[0].rstrip().upper())):
-        raise WorkspaceError("Use a valid filename without path separators or reserved Windows names.")
-    return name
 
 
 def validated_metadata(record: object, max_bytes: int = MAX_ATTACHMENT_BYTES) -> dict:
@@ -82,7 +71,7 @@ def _cleanup(directory: Path) -> None:
 
 
 class AttachmentStore:
-    """! Store immutable attachment records and file bytes under a stable item directory.
+    """! Store portable metadata and immutable file bytes under a stable item directory.
 
     @param root Directory beside the owning workspace JSON.
     @param read_workspace Callable supplying the latest snapshot for item checks.
@@ -168,7 +157,7 @@ class AttachmentStore:
         return self.restore(item_id, metadata, content)
 
     def restore(self, item_id: str, metadata: dict, content: bytes) -> dict:
-        """! Write an immutable record, keeping its ID and UTC timestamp during import."""
+        """! Restore a record, keeping its ID and UTC timestamp during import."""
         metadata = validated_metadata(metadata, self.max_bytes)
         if not isinstance(content, bytes) or len(content) != metadata["size"]:
             raise WorkspaceError("The attachment content does not match its declared size.")
@@ -204,6 +193,25 @@ class AttachmentStore:
         if len(content) != metadata["size"]:
             raise _storage_error()
         return metadata, content
+
+    def rename(self, item_id: str, attachment_id: str, name: str) -> dict:
+        """! Atomically replace only the display name of an existing item attachment.
+
+        @param name Complete filename including any extension. It never becomes a storage path.
+        @return Updated metadata with the original ID, size and creation time.
+        """
+        validate_attachment_name(name)
+        try:
+            directory = self._record_directory(item_id, attachment_id)
+            metadata = self._read_record(directory)
+            if metadata["name"] != name:
+                metadata["name"] = name
+                write_json_atomically(directory / _RECORD_FILE, metadata)
+        except FileNotFoundError as error:
+            raise _missing("The attachment") from error
+        except OSError as error:
+            raise _storage_error() from error
+        return metadata
 
     def remove(self, item_id: str, attachment_id: str) -> None:
         """! Retire an attachment atomically, then reclaim its known files."""

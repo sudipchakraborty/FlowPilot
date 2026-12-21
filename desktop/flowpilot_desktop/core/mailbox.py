@@ -17,6 +17,7 @@ def mailbox(value: str) -> str:
         if address.username and address.domain:
             domain = address.domain.encode("idna").decode("ascii")
             return Address(username=address.username, domain=domain).addr_spec
-    except (HeaderParseError, TypeError, ValueError):
+    # Incomplete domain literals can also trip internal stdlib parser errors.
+    except (HeaderParseError, TypeError, ValueError, AttributeError, IndexError):
         pass
     return ""

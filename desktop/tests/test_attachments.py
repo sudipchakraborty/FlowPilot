@@ -48,6 +48,7 @@ class AttachmentStoreTest(unittest.TestCase):
             (self.store.list, ("project",)),
             (self.store.add, ("project", "ghost.pdf", b"x")),
             (self.store.download, ("project", attached["id"])),
+            (self.store.rename, ("project", attached["id"], "moved.dxf")),
             (self.store.remove, ("project", attached["id"])),
         ):
             with self.subTest(method=method.__name__), self.assertRaises(WorkspaceError) as deleted:
@@ -60,6 +61,33 @@ class AttachmentStoreTest(unittest.TestCase):
         self.assertEqual(self.store.list("project"), [])
         with self.assertRaises(WorkspaceError):
             self.store.download("project", attached["id"])
+
+    def test_rename_changes_only_the_selected_display_name_and_survives_reopen(self):
+        original = self.store.add("project", "draft.pdf", b"plan")
+        other = self.store.add("project", "draft.pdf", b"other")
+        new_name = "Élévation 房.pdf"
+        renamed = self.store.rename("project", original["id"], new_name)
+        self.assertEqual(renamed, {**original, "name": new_name})
+        reopened = AttachmentStore(self.root, lambda: self.snapshot)
+        self.assertEqual(reopened.download("project", original["id"]), (renamed, b"plan"))
+        self.assertEqual(reopened.download("project", other["id"]), (other, b"other"))
+
+    def test_rename_validates_name_item_and_handle_and_leaves_previous_record_on_failure(self):
+        original = self.store.add("project", "draft.pdf", b"plan")
+        file_id = original["id"]
+        for name in (None, "", "../name", "CON.pdf", "D:plan.pdf", "x" * 256):
+            with self.subTest(name=name), self.assertRaises(WorkspaceError):
+                self.store.rename("project", file_id, name)
+        with self.assertRaises(WorkspaceError):
+            self.store.rename("project", "../item", "test.pdf")
+        with self.assertRaises(WorkspaceError) as wrong_item:
+            self.store.rename("../item", file_id, "test.pdf")
+        self.assertEqual(wrong_item.exception.status, 404)
+        with patch("flowpilot_desktop.attachments.store.write_json_atomically", side_effect=OSError("disk full")):
+            with self.assertRaises(WorkspaceError) as failed:
+                self.store.rename("project", file_id, "test.pdf")
+        self.assertEqual(failed.exception.code, "attachment_storage_error")
+        self.assertEqual(self.store.download("project", file_id), (original, b"plan"))
 
     def test_rejects_unsafe_names_oversize_files_and_forged_attachment_ids(self):
         for name in ("../drawing.pdf", "draft\\diagram.pdf", "c:server.txt", "NUL.txt", "drawing.pdf.", "a\x00.pdf"):

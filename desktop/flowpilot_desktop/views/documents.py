@@ -1,0 +1,357 @@
+"""! Project document shortcuts alongside files previously saved in the attachment store."""
+
+import os
+from pathlib import Path
+from time import monotonic
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication, QFileDialog, QHeaderView, QHBoxLayout, QLineEdit, QTableWidgetItem, QVBoxLayout,
+)
+
+from ..attachments.preview_media import AUDIO, VIDEO
+from ..attachments.shortcuts import link_batches, locate_document, selected_links
+from ..attachments.widget import AttachmentPanel
+from ..controls import button, text_label
+from ..core.errors import WorkspaceError
+
+
+# Look at the original extension, never the user-editable label. Do not pass
+# executable files, scripts or shell shortcuts from a shared workspace to the OS.
+_LINK_FORMATS = AUDIO | VIDEO | {
+    ".avif", ".heic", ".heif", ".ico", ".jfif", ".m4b", ".m4p", ".mts", ".m2ts", ".3g2",
+    ".flv", ".mpe", ".mxf", ".vob", ".amr", ".ac3", ".ape", ".caf", ".mka", ".rar",
+    ".docm", ".dotx", ".pps", ".ppsx", ".xlsb", ".xps", ".epub", ".ifc", ".rvt",
+    ".dgn", ".iges", ".igs", ".skp", ".psd", ".mdx", ".yaml", ".yml", ".htm", ".html",
+}
+
+
+class DocumentsView(AttachmentPanel):
+    """! Manage external files through an injected workspace action callback.
+
+    @param service Local or LAN attachment adapter for earlier stored copies.
+    @param dispatch Write an action and return the updated workspace snapshot.
+    @param reload_workspace Optional host callback to refresh the snapshot on demand.
+    @param options AttachmentPanel settings including protected paths and edit permission.
+    """
+
+    def __init__(self, service, *, dispatch=None, reload_workspace=None, **options):
+        self._dispatch = dispatch
+        self._reload_workspace = reload_workspace
+        self._link_mode = True
+        self._links = []
+        self._stored = []
+        self._last_open = (None, 0)
+        super().__init__(service, **options)
+        self.setAcceptDrops(self._can_edit)
+        self.table.cellClicked.connect(self._click_name)
+        for key, command in (("F2", self.rename_button), ("Delete", self.remove_button)):
+            shortcut = QShortcut(QKeySequence(key), self.table)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(command.click)
+
+    def _layout_actions(self, layout):
+        layout.setContentsMargins(0, 10, 0, 0)
+        self.table.setAccessibleName("Project documents")
+        self.table.setHorizontalHeaderLabels(("File", "Location", "Source"))
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        header.resizeSection(0, 220)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.setStyleSheet("QTableView::item { padding: 4px 9px; }")
+        self.add_button.setText("Upload")
+        self.add_button.setProperty("primary", True)
+        self.save_button.setText("Download")
+        self.relink_button = button("Relink")
+        self.relink_button.setToolTip("Choose the new location of an existing file")
+        self.relink_button.clicked.connect(self._relink)
+        self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setPlaceholderText("Search by file name or path")
+        self.search.setAccessibleName("Search documents")
+        self.search.textChanged.connect(self._filter_files)
+        top = QHBoxLayout()
+        top.addWidget(self.add_button)
+        top.addWidget(self.search, 1)
+        top.addWidget(self.refresh_button)
+        layout.insertLayout(0, top)
+        self.hint = text_label("Upload saves only names and paths. Click an underlined name to open the original.", "muted")
+        self.hint.setWordWrap(True)
+        layout.insertWidget(1, self.hint)
+        self.count_label = text_label("", "muted")
+        footer = QHBoxLayout()
+        footer.addWidget(self.count_label, 1)
+        for control in (self.open_button, self.relink_button, self.save_button, self.rename_button, self.remove_button):
+            control.setAutoDefault(False)
+            footer.addWidget(control)
+        layout.addLayout(footer)
+        for control in (self.add_button, self.remove_button, self.rename_button):
+            control.setVisible(self._can_edit)
+        self.empty = text_label("", "muted")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        QVBoxLayout(self.table.viewport()).addWidget(self.empty)
+        self._filter_files()
+
+    def load(self, item):
+        """! Reconcile shortcut metadata without probing files on other computers.
+
+        An item dialog can navigate from a project to an ordinary child, where the
+        existing attachment workflow remains available.
+        """
+        item_id = item["id"] if item else None
+        links = item.get("documentLinks", []) if item else []
+        link_mode = item is None or item["kind"] == "project" or bool(links)
+        if item_id == self._item_id and links == self._links and self._link_mode == link_mode:
+            return
+        self._links = links
+        self._link_mode = link_mode
+        self.hint.setVisible(link_mode)
+        self.add_button.setText("Upload" if link_mode else "Add files…")
+        self.add_button.setToolTip("Choose files to link. Press Ctrl+A to select all files." if link_mode
+                                   else "Attach copies of the selected files to this item")
+        if item_id != self._item_id:
+            self.search.clear()
+            self._last_open = (None, 0)
+            self.set_item(item_id)
+        else:
+            self._render(self._stored)
+
+    def _manual_refresh(self):
+        if self._reload_workspace:
+            self._reload_workspace()
+        if self._service is not None:
+            super()._manual_refresh()
+
+    def _render(self, records):
+        self._stored = records
+        # IDs are presentation-only. The project persists exactly name and path.
+        rows = [dict(link, id=link["path"]) for link in self._links]
+        super()._render(rows + records)
+        self._filter_files()
+
+    def _cells(self, record):
+        if "path" not in record:
+            name, size, date = super()._cells(record)
+            detail = QTableWidgetItem(f"{size.text()}  ·  {date.text()}")
+            detail.setToolTip(detail.text())
+            return name, detail, QTableWidgetItem("Stored copy")
+        name = QTableWidgetItem(record["name"])
+        name.setData(Qt.ItemDataRole.UserRole, record["id"])
+        name.setToolTip(record["path"])
+        if self._can_launch(record["path"]):
+            font = name.font()
+            font.setUnderline(True)
+            name.setFont(font)
+            name.setForeground(self.palette().link())
+        path = QTableWidgetItem(record["path"])
+        path.setToolTip(record["path"])
+        return name, path, QTableWidgetItem("Shortcut")
+
+    def _filter_files(self):
+        query = self.search.text().strip().casefold()
+        visible = 0
+        for row, record in enumerate(self._records):
+            hide = query not in record["name"].casefold() and query not in record.get("path", "").casefold()
+            self.table.setRowHidden(row, hide)
+            visible += not hide
+        if self.table.currentRow() >= 0 and self.table.isRowHidden(self.table.currentRow()):
+            self.table.clearSelection()
+        count = f"{visible} of {len(self._records)}" if query else str(visible)
+        self.count_label.setText(f"{count} file" if len(self._records) == 1 else f"{count} files")
+        if self._records:
+            message = "No files match your search."
+        elif self._can_edit and self._link_mode:
+            message = "Drop files here or choose Upload\nPress Ctrl+A in the file picker to select all files."
+        elif self._can_edit:
+            message = "Add files or drop them here."
+        else:
+            message = "No documents yet."
+        self.empty.setText(message)
+        self.empty.setVisible(not visible)
+        self._update_actions()
+
+    def _update_actions(self):
+        super()._update_actions()
+        record = self._selected()
+        shortcut = record is not None and "path" in record
+        show_links = shortcut or (record is None and self._link_mode)
+        free = self._operation is None
+        editable = self._can_edit and self._dispatch is not None
+        if self._link_mode:
+            self.add_button.setEnabled(free and editable and self._item_id is not None)
+        self.refresh_button.setEnabled(free and self._item_id is not None)
+        self.open_button.setText("Open" if show_links else "View")
+        self.open_button.setToolTip("Open the original in its default application" if show_links else "View a stored copy")
+        self.save_button.setVisible(not show_links)
+        self.save_button.setEnabled(free and record is not None and not shortcut)
+        self.relink_button.setVisible(show_links and editable)
+        self.relink_button.setEnabled(free and shortcut and editable)
+        self.remove_button.setText("Remove link" if show_links else "Delete")
+        self.remove_button.setToolTip("Remove only the shortcut" if show_links else "Delete the stored copy")
+        self.rename_button.setToolTip("Rename the shortcut only (F2)" if show_links else "Rename the stored copy (F2)")
+        if shortcut:
+            self.open_button.setEnabled(free and self._can_launch(record["path"]))
+            self.rename_button.setEnabled(free and editable)
+            self.remove_button.setEnabled(free and editable)
+
+    def _status_text(self):
+        if self._load_error:
+            return self._load_error
+        record = self._selected()
+        if record is not None:
+            if "path" in record and not self._can_launch(record["path"]):
+                return "FlowPilot cannot launch this file type. Open its folder in File Explorer."
+            if "path" not in record and not self._can_open(record["name"]) and not self._message:
+                return "Preview unavailable for this type of file. Choose Download to save a copy."
+        if self._service is None and self._message == "Loading attachments…":
+            return ""
+        return self._message
+
+    def _save_links(self, command, **fields):
+        """! Commit metadata through the host revision check, never the attachment transport."""
+        item_id = self._item_id
+        if not item_id or not self._can_edit or self._dispatch is None:
+            raise WorkspaceError("You do not have permission to change document shortcuts.")
+        snapshot = self._dispatch({"type": command, "id": item_id, **fields})
+        if item_id == self._item_id:
+            self.load(next((item for item in snapshot["items"] if item["id"] == item_id), None))
+            self.changed.emit(item_id)
+
+    def _upload_files(self, choices):
+        """! Link any number of project files without reading, measuring or transferring them."""
+        if not self._link_mode:
+            super()._upload_files(choices)
+            return
+        if not choices or not self.add_button.isEnabled():
+            return
+        links, duplicates, errors = selected_links(choices, self._links)
+        added = 0
+        try:
+            for batch in link_batches(links):
+                self._save_links("addDocumentLinks", links=batch)
+                added += len(batch)
+        except (ValueError, WorkspaceError) as error:
+            errors.append(str(error))
+        if added:
+            self.search.clear()
+        parts = []
+        if added:
+            parts.append(f"{added} shortcut{'s' if added != 1 else ''} added.")
+        if duplicates:
+            parts.append(f"{duplicates} already linked.")
+        if errors:
+            parts.append(errors[0])
+            if len(errors) > 1:
+                parts.append(f"{len(errors) - 1} more files skipped.")
+        self._message = " ".join(parts)
+        self._update_actions()
+
+    def _edit_link(self, record, command, message, **fields):
+        try:
+            self._save_links(command, path=record["path"], **fields)
+            self._message = message
+        except (ValueError, WorkspaceError) as error:
+            self._message = str(error)
+        self._update_actions()
+
+    def _rename_record(self, record, name):
+        if "path" in record:
+            self._edit_link(record, "renameDocumentLink", "Shortcut renamed.", name=name)
+        else:
+            super()._rename_record(record, name)
+
+    def _remove_prompt(self, record):
+        if "path" in record:
+            return "Remove link", (f"Remove the shortcut to {record['name']} from this project?\n\n"
+                                   f"{record['path']}\n\nThe original file will stay in its folder.")
+        return "Delete document", f"Delete the stored copy of {record['name']} for everyone?"
+
+    def _remove_record(self, record):
+        if "path" in record:
+            self._edit_link(record, "removeDocumentLink", "Shortcut removed. The original file is unchanged.")
+        else:
+            super()._remove_record(record)
+
+    def _relink(self):
+        """! Repair a renamed or moved target without altering its project label."""
+        record, item_id = self._selected(), self._item_id
+        if not self.relink_button.isEnabled() or not record or "path" not in record:
+            return
+        chosen, _ = self._choose(lambda: QFileDialog.getOpenFileName(self, "Choose the original file"))
+        if chosen and item_id == self._item_id:
+            self._edit_link(record, "relinkDocument", "Shortcut location updated.", newPath=os.path.normpath(chosen))
+
+    def _can_launch(self, path):
+        return Path(path).suffix.lower() in _LINK_FORMATS or super()._can_open(path)
+
+    def _can_open(self, name):
+        from ..attachments.preview import can_preview
+        return can_preview(name) or super()._can_open(name)
+
+    def _click_name(self, row, column):
+        """! A filename opens the link. Other columns select it for management."""
+        if column == 0 and 0 <= row < len(self._records) and "path" in self._records[row]:
+            self._open_attachment()
+
+    def _open_attachment(self):
+        """! Resolve a shortcut locally. Only earlier stored copies use the download service."""
+        record = self._selected()
+        if record is None or not self.open_button.isEnabled():
+            return
+        if "path" in record:
+            path = record["path"]
+            last, when = self._last_open
+            if last == path and monotonic() - when < QApplication.doubleClickInterval() / 1000:
+                return
+            self._last_open = (path, monotonic())
+            self._message = "Opening original file…"
+            self._begin(lambda: locate_document(path), self._item_id, self._launch_original)
+            return
+        from ..attachments.preview import can_preview
+        if not can_preview(record["name"]):
+            super()._open_attachment()
+            return
+        service, item_id = self._service, self._item_id
+        self._message = "Loading preview…"
+        self._begin(lambda: service.download(item_id, record["id"]), item_id, self._preview)
+
+    def _launch_original(self, path):
+        self._message = ""
+        if not self.isVisible() or not self._can_launch(path):
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            self._message = "No application could open this file. Check its default program or use Relink."
+
+    def _preview(self, result):
+        from ..attachments.preview import can_preview, show_preview
+
+        self._message = ""
+        record, content = result
+        if self.isVisible() and can_preview(record["name"]):
+            show_preview(self, record["name"], content)
+        else:
+            self.refresh()
+
+    def dragEnterEvent(self, event):
+        """! Accept file URLs without giving the drag source permission to move them."""
+        urls = event.mimeData().urls()
+        if self.add_button.isEnabled() and urls and all(url.isLocalFile() for url in urls):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+
+    def dropEvent(self, event):
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        if self.add_button.isEnabled() and paths:
+            files = [path for path in paths if Path(path).is_file()]
+            if files:
+                event.setDropAction(Qt.DropAction.CopyAction)
+                event.accept()
+                self._upload_files(files)

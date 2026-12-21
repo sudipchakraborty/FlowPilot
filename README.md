@@ -123,17 +123,48 @@ Use **Refresh** if someone has edited a selected record. Project moves save the 
 - In **List**, click a **Status**, **Assignee**, **Priority**, or **Due date** cell to edit it. Choosing a value saves it immediately. Choose **Unassigned** to remove an assignee or **Clear due date** to remove a date. Press **Esc** to cancel.
 - In **Projects** and **List**, right-click a row and choose **Move Up** or **Move Down** to reorder it among its visible siblings.
 - Double-click a work item to open its details, children, and comments. Choose **Add child Item** to create work directly under that item. Choose **Move item** to search for any valid parent or place the item at the workspace root. Use the position control to reorder siblings.
-- In **Comments**, choose **Text**, **Checklist**, **Bullets** or **Numbered** for the current line or selected lines. Press Enter to continue a list and Enter again on an empty item to return to text. Click a draft checkbox or use `Ctrl+Space`. Use **Post comment** or `Ctrl+Enter` to send up to 4,000 characters, including list markers. Editors and administrators can tick posted items. Viewers can read their current state. Exports keep readable plain-text lists.
+- In a project's **Progress Info** or another item's **Comments**, choose **Text**, **Checklist**, **Bullets** or **Numbered** for the current line or selected lines. Press Enter to continue a list and Enter again on an empty line to return to text. Click a draft checkbox or press `Ctrl+Space`. Use **Save update**, **Post comment** or `Ctrl+Enter` to save up to 4,000 characters including list markers. Editors and administrators can tick posted items. Viewers can read their current state.
+- Choose **Dated** beside **Numbered** to record an update for a specific day. Type a date such as `17.12.2026` or use the arrow to open the calendar. Press Enter in the date field to start writing. One date applies to all lines in that entry, including lists. Save each day's update separately. Dated entries appear newest day first with the date on the left and a dashed separator between entries. The same layout appears in the project PDF.
 - To reorder lines in a posted comment, drag a row up or down over another row under the same timestamp. Release when the insertion line is in the right place. The order saves immediately. Hold near the top or bottom to scroll, or press **Esc** to cancel. Checkmarks and list markers move with their text.
 - To copy a checklist, choose **Select all** above the saved comments, then **Copy as text**. Paste with `Ctrl+V`. Each selected line keeps its place in the list, without dates, checkboxes or strikethrough. The saved comments stay unchanged. Use `Ctrl+click` for individual rows or `Shift+click` for a range. With the saved list focused, `Ctrl+A` and `Ctrl+C` also work.
-- In **Comments**, right-click a posted line, open **Move to project**, and choose a project in this workspace. Only that line moves to the project's **Comments** tab. It keeps its timestamp, list marker, and checked state.
+- Right-click a saved line, open **Move to project**, and choose a project in this workspace. Only that line moves to the project's **Progress Info** tab. It keeps its timestamp, list marker, and checked state.
 - In **List**, drop at a row’s top edge to insert before it. Drag a card to another **Board** column to change its status. Use **Activity** to see changes.
 - Open **Edit → Workspace settings** to configure people and workflow statuses. In **Assignees**, add or edit a person to set their optional **EMP Code**, **Mobile No.**, and **Email ID**. Press `Ctrl+K` to search and `Ctrl+R` to reload the active workspace. Use **Theme** to choose **System**, **Light**, or **Dark**. System follows Windows appearance.
 - Use the sidebar toggle in the top bar to collapse or restore navigation. The workspace remembers the choice.
-- Open an item or project and select **Attachments** to add files, open a temporary copy, or save a copy. Each file can be up to 25 MiB. Files remain linked to the same item through moves and renames.
+- **Edit project → Attachments** shares the project's Documents list. For ordinary child items, **Attachments → Add files** stores copies up to 25 MiB each.
 - Delete an item or project from its details. The warning shows the number of descendants affected, and you must enter the item key before FlowPilot commits the deletion.
 - Open **Command console** at the bottom or press `Ctrl+J`. Enter `help` for offline commands such as `create project "Panel upgrade"`, `rename FP-1 "Panel upgrade phase 2"`, and `delete FP-1`. Deletes use the same two confirmations.
 - Open **Ask Prabha** at the bottom to ask about overdue work, open issues, upcoming dates, or a specific item key. Workspace answers run immediately offline. To generate model responses, select **Local Ollama** and enter the exact name of an installed offline model. Set `FLOWPILOT_OLLAMA_MODEL` to prefill the name. FlowPilot connects to `127.0.0.1:11434`. [Ollama chat API](https://docs.ollama.com/api/chat)
+
+### Manage project documents
+
+Keep your files in a project folder outside FlowPilot. Open the project with Enter or a double-click, then choose **Documents** immediately after **Progress Info**. **Edit project → Attachments** uses the same list.
+
+1. Click **Upload**, browse to the folder, press **Ctrl+A** to select all files and choose **Open**. You can also select individual files or drop them from Explorer. Each **Shortcut** stores only its display name and full path, so even large videos can be linked. Selecting a path again skips the duplicate.
+2. Click an underlined filename, or select the row and press **Enter**, to open the original in its default Windows application. Changes you save there affect the original. Search matches names and paths. FlowPilot does not launch executables or scripts from the list.
+3. Select the **Location** column to manage a shortcut without opening it. **Rename** changes its display name. **Relink** lets you choose a new location after moving or renaming the original. **Remove link** removes the shortcut from the project. These actions leave the original file untouched.
+
+The workspace, backups, exports and Project sync include the saved names and paths. Back up the external folder separately. Other workspace members can see the paths and need access to the same location to open the files. For a team, use a shared folder accessible at the same path on each PC. A relink updates the path for everyone.
+
+Earlier uploads appear as **Stored copy**. These files remain in the attachment store and continue to be included in full exports and Project sync. Select a stored copy to **View** or **Download** it. To replace it with a shortcut, keep a copy in your external folder, link it, verify it opens, then delete only the row marked **Stored copy**. Editors and administrators manage this list. Viewers can open shortcuts and download stored copies.
+
+### Add comments from GitHub
+
+1. Open **Progress Info** on a project or **Comments** on another item and choose **GitHub**. Enter `owner/repository` or paste a GitHub repository, issue or pull request URL.
+2. Select issue and pull request discussions, pull request review comments, commit comments or commit messages. To narrow discussions or reviews, supply a number or paste a link to the issue or pull request. Use a repository address for commit sources.
+3. Choose **Public** for anonymous access, **Saved Git sign-in** to request the current user's existing GitHub credentials from Git, or **Access token** to provide a token with read access for the selected source. The entered token is used only in this dialog. This feature works independently of **Project sync**.
+4. Click **Fetch**. Select a row to preview its text and check the entries to save. **Select page** checks the new entries on the current page. Checks are kept across pages. Changing the repository, source, number or access clears the selection.
+5. Click **Add selected** to save the checked entries as dated notes. Workspace members can see those notes and project reports include them. Check private content before adding it. FlowPilot keeps the local calendar date of the GitHub entry, author and link, splitting long messages into numbered parts. Already imported entries are marked **Added** for this item. Fetching again leaves saved copies unchanged. This action only reads from GitHub.
+
+### Share a project progress report
+
+1. In **Projects**, select a project and press Enter or double-click its row. Choose **Progress Info** beside **PERT**. It shares saved updates with **Edit project → Progress Info**, including earlier project comments.
+2. Write an update and click **Save update** or press `Ctrl+Enter`. When you move between projects, each main-screen draft stays with its project until you leave the workspace. Save before closing, switching workspaces, importing a replacement or signing out.
+3. Choose **Export PDF** for a local copy. The report contains all saved updates for that project, newest first, with timestamps and checklist states. It excludes drafts, child-item comments and attachments. Selecting rows affects **Copy as text** only.
+4. In **Edit → Mailing List**, enter a manager's email address and choose **Add**. To delete an address, select it and click **Remove**. Addresses stay on this computer, separately for each signed-in account and workspace.
+5. On the workspace host, an editor or administrator can choose **Send**, select one saved address, check the sender and click **Send PDF**. FlowPilot attaches the report directly. The success message confirms the mail server accepted it. Failed sends are never retried automatically.
+
+For first-time setup, an authorized administrator can open **Email settings** in the Send dialog or **Edit → Workspace settings → Email & notifications**. Save the workspace SMTP sender, host, port, encryption and any required login. Notification rules can stay off. Support email settings are separate. Viewers and LAN clients can still export a PDF.
 
 ### Work together on a local network
 
@@ -196,7 +227,7 @@ When enabled, reminders go to the assignee's email or the fallback address after
 ### Transfer a desktop workspace
 
 1. Use **Switch workspace** to sign in to the workspace you want to transfer. Choose **File → Export workspace…** and check its name in the save dialog.
-2. Save a `.flowpilot` package to include attachments for current items, or select `.json` to save workspace data without files. Keep the export private. It can contain project details, comments, activity, assignee contact information and attached files.
+2. Save a `.flowpilot` package to include stored attachments for current items, or select `.json` to save workspace data without files. Both formats include shortcut paths and exclude the contents of external files. Keep the export private. It can contain project details, comments, activity, assignee contact information and attached files.
 3. On the destination computer, sign in as a local administrator. Choose **File → Import workspace…**, open the package or JSON export, and set a name and a fresh administrator. **Import and make active** opens a separate local copy and keeps your original workspaces intact.
 
 Both formats transfer the project hierarchy, items, comments, activity, workspace name, statuses, assignees and display preferences. Accounts, profile photos, passwords, LAN identity and notification settings stay on the original host. Set up additional users and notifications separately.

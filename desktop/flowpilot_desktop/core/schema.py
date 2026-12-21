@@ -5,6 +5,7 @@ from collections import defaultdict, deque
 from datetime import date, datetime
 from typing import Any
 
+from .document_links import validate_document_links
 from .errors import WorkspaceError
 
 
@@ -50,6 +51,11 @@ def is_date(value: object) -> bool:
     except ValueError:
         return False
     return True
+
+
+def is_note_date(value: object) -> bool:
+    """! Accept YYYY-MM-DD dates representable by the calendar picker and Python date."""
+    return is_date(value) and not value.startswith("0000-")
 
 
 def _is_timestamp(value: object) -> bool:
@@ -120,11 +126,20 @@ def _validate_items(items: list, status_ids: set, member_ids: set) -> None:
                 or (assignee_id is not None and (not isinstance(assignee_id, str) or assignee_id not in member_ids))
                 or not isinstance(status_id, str) or status_id not in status_ids):
             raise _invalid_snapshot("The workspace file contains an invalid work item or item reference.")
+        if "documentLinks" in item:
+            try:
+                validate_document_links(item["documentLinks"])
+            except WorkspaceError as error:
+                raise _invalid_snapshot(f"Invalid document shortcuts for {key}. {error}") from error
         comments = item.get("comments")
         if not isinstance(comments, list):
             raise _invalid_snapshot(f"The workspace file contains invalid comments for {key}.")
         _require_unique_record_ids(comments)
-        if any(not is_nonempty_text(comment.get("body")) or not _is_timestamp(comment.get("createdAt")) for comment in comments):
+        if any(not is_nonempty_text(comment.get("body")) or not _is_timestamp(comment.get("createdAt"))
+               or ("noteDate" in comment and not is_note_date(comment["noteDate"]))
+               or ("sourceId" in comment and not (is_nonempty_text(comment["sourceId"])
+                                                   and is_bounded_text(comment["sourceId"], 300)))
+               for comment in comments):
             raise _invalid_snapshot(f"The workspace file contains an invalid comment for {key}.")
         keys.add(key)
         parents[item["id"]] = parent_id

@@ -1,19 +1,17 @@
 """@file Native work item editing, comments, and relationship navigation."""
 
-from datetime import datetime
-
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ..core.errors import WorkspaceError
-from .comments import CommentComposer, CommentHistory, CommentSelectionBar
 from .confirmation import confirmed_delete
 from .fields import ItemFields
 from .model import CHILD_KINDS, KIND_LABELS, item_path
 from .move_dialog import MoveDialog
+from .notes import ItemNotes
 from .scheduling_fields import SchedulingFields
 
 
@@ -22,13 +20,6 @@ def _plain_label(text=''):
     label.setTextFormat(Qt.TextFormat.PlainText)
     label.setWordWrap(True)
     return label
-
-
-def _local_time(value):
-    try:
-        return datetime.fromisoformat(value).astimezone().strftime('%d %b %Y, %H:%M')
-    except (OSError, OverflowError, ValueError):
-        return value
 
 
 class ItemDialog(QDialog):
@@ -86,10 +77,11 @@ class ItemDialog(QDialog):
             self.tabs.addTab(self._make_children_tab(), 'Child items')
             self.tabs.addTab(self._make_comments_tab(), 'Comments')
             if attachment_service is not None:
-                from ..attachments.widget import AttachmentPanel
+                from ..views.documents import DocumentsView
 
-                self.attachments = AttachmentPanel(
+                self.attachments = DocumentsView(
                     attachment_service, can_edit=can_edit, protected_paths=protected_paths,
+                    dispatch=self._write_documents if can_edit else None,
                 )
                 self.tabs.addTab(self.attachments, 'Attachments')
         layout.addWidget(self.tabs, 1)
@@ -146,24 +138,11 @@ class ItemDialog(QDialog):
         return tab
 
     def _make_comments_tab(self):
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        self.comments = CommentHistory(
-            self._save_check if self._can_edit else None,
-            reorder=self._reorder_comment_line if self._can_edit else None,
-        )
-        if self._can_edit:
-            self.comments.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-            self.comments.customContextMenuRequested.connect(self._comment_menu)
-        layout.addWidget(CommentSelectionBar(self.comments))
-        layout.addWidget(self.comments, 1)
-        composer = CommentComposer()
-        self.comment = composer.editor
-        self.post_button = composer.post
-        self.post_button.clicked.connect(self._post_comment)
-        layout.addWidget(composer)
-        composer.setVisible(self._can_edit)
-        return tab
+        self.notes = ItemNotes(lambda: self.snapshot['items'], self._write_action if self._can_edit else None)
+        self.comments = self.notes.history
+        self.comment = self.notes.composer.editor
+        self.post_button = self.notes.composer.post
+        return self.notes
 
     def _current_item(self):
         return next((item for item in self.snapshot['items'] if item['id'] == self._item_id), None)
@@ -173,9 +152,8 @@ class ItemDialog(QDialog):
         self._item_id = item_id
         self._load_fields(self._current_item())
         self.comment.clear()
+        self.notes.composer.set_draft_date(None)
         self._refresh_relationships()
-        if self.attachments is not None:
-            self.attachments.set_item(item_id)
         self.tabs.setCurrentIndex(0)
         self.feedback.hide()
         self._loading = False
@@ -207,11 +185,17 @@ class ItemDialog(QDialog):
                 self.children.addItem(row)
         if self.children.count() == 0:
             self._add_empty_row(self.children, 'No child items.')
-        self._refresh_comments()
+        self.tabs.setTabText(self.tabs.indexOf(self.notes), 'Progress Info' if item['kind'] == 'project' else 'Comments')
+        self.notes.load(item)
+        if self.attachments is not None:
+            self.attachments.load(item)
 
-    def _refresh_comments(self):
-        self.comments.load((comment['id'], _local_time(comment['createdAt']), comment['body'])
-                           for comment in reversed(self._current_item()['comments']))
+    def _write_documents(self, action):
+        """! Commit file links through the same revision as the open item and its draft."""
+        if not self._can_edit or self._item_id != action['id']:
+            raise WorkspaceError('Reopen the item before editing its document shortcuts.')
+        self.snapshot = self._dispatch(action)
+        return self.snapshot
 
     @staticmethod
     def _add_empty_row(widget, text):
@@ -257,63 +241,6 @@ class ItemDialog(QDialog):
         self._load_fields(self._current_item())
         self._refresh_relationships()
         self._refresh_buttons()
-
-    def _post_comment(self):
-        if not self._can_edit or not self.post_button.isEnabled():
-            return
-        if self._write_action({'type': 'addComment', 'id': self._item_id, 'body': self.comment.body()}):
-            self.comment.clear()
-            self._refresh_comments()
-
-    def _save_check(self, comment_id, line, checked):
-        return self._can_edit and self._write_action({
-            'type': 'setCommentCheck', 'id': self._item_id, 'commentId': comment_id,
-            'line': line, 'checked': checked,
-        })
-
-    def _comment_menu(self, point):
-        """Offer project destinations for the exact saved line under the pointer."""
-        row = self.comments.itemAt(point)
-        location = row.data(Qt.ItemDataRole.UserRole) if row is not None else None
-        if location is None or not self._can_edit:
-            return
-        self.comments.setCurrentItem(row)
-        menu = QMenu(self.comments)
-        projects = menu.addMenu('Move to project')
-        by_id = {item['id']: item for item in self.snapshot['items']}
-        for project in by_id.values():
-            if project['kind'] == 'project' and project['id'] != self._item_id:
-                label = f"{item_path(by_id, project['id'])}  ·  {project['key']}"
-                projects.addAction(label.replace('&', '&&')).setData(project['id'])
-        if projects.isEmpty():
-            projects.addAction('No other projects available').setEnabled(False)
-        projects.triggered.connect(lambda action: self._move_comment_line(*location, action.data()))
-        menu.aboutToHide.connect(menu.deleteLater)
-        menu.popup(self.comments.viewport().mapToGlobal(point))
-
-    def _reorder_comment_line(self, comment_id, line, to_line):
-        """! Save a row's new position without reloading the draft or item fields."""
-        return self._change_comment_line({
-            'type': 'reorderCommentLine', 'id': self._item_id, 'commentId': comment_id,
-            'line': line, 'toLine': to_line,
-        })
-
-    def _move_comment_line(self, comment_id, line, project_id):
-        self._change_comment_line({
-            'type': 'moveCommentLine', 'id': self._item_id, 'commentId': comment_id,
-            'line': line, 'projectId': project_id,
-        })
-
-    def _change_comment_line(self, action):
-        """! Refresh saved lines only after a successful write, keeping the scroll position."""
-        scroll = self.comments.verticalScrollBar()
-        previous = scroll.value()
-        if not self._can_edit or not self._write_action(action):
-            return False
-        self._refresh_comments()
-        self.comments.doItemsLayout()  # Restore the scroll position after Qt has sized the new rows.
-        scroll.setValue(previous)
-        return True
 
     def _navigate_parent(self):
         self._navigate(self._current_item()['parentId'])

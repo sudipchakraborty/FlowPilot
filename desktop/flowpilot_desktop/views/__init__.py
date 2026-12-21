@@ -1,12 +1,14 @@
 """Native workspace views bound to app state through parameters and signals."""
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import QTabWidget
 
 from .activity_view import ActivityView
 from .board_view import BoardView
+from .documents import DocumentsView
 from .list_view import ListView
 from .pert_view import PertView
+from .progress_info import ProgressInfoView
 from .timeline_view import TimelineView
 
 __all__ = ["WorkspaceViews"]
@@ -27,7 +29,8 @@ class WorkspaceViews(QTabWidget):
     move_requested = Signal(str, object, object)
     create_requested = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, items=lambda: (), write_progress=None,
+                 attachment_service=None, write_documents=None, reload_documents=None, protected_paths=()):
         super().__init__(parent)
         self.setObjectName("workspaceViews")
         self.setDocumentMode(True)
@@ -36,6 +39,10 @@ class WorkspaceViews(QTabWidget):
         self.timeline_view = TimelineView(self)
         self.activity_view = ActivityView(self)
         self.pert_view = PertView(self)
+        self.progress_view = ProgressInfoView(items, write_progress, self)
+        self.documents_view = DocumentsView(attachment_service, can_edit=write_documents is not None,
+                                            dispatch=write_documents, reload_workspace=reload_documents,
+                                            protected_paths=protected_paths, parent=self)
         tabs = (
             ("list", "List", self.list_view),
             ("board", "Board", self.board_view),
@@ -43,10 +50,14 @@ class WorkspaceViews(QTabWidget):
             ("activity", "Activity", self.activity_view),
             ("pert", "PERT", self.pert_view),
         )
-        self.view_keys = tuple(key for key, _, _ in tabs)
+        self.view_keys = tuple(key for key, _, _ in tabs) + ("progress", "documents")
         for _, caption, view in tabs:
             self.addTab(view, caption)
             view.item_open_requested.connect(self.item_open_requested.emit)
+        self._progress_tab = self.addTab(self.progress_view, "Progress Info")
+        self._documents_tab = self.addTab(self.documents_view, "Documents")
+        self.setTabVisible(self._progress_tab, False)
+        self.setTabVisible(self._documents_tab, False)
         self.list_view.move_dialog_requested.connect(self.move_dialog_requested.emit)
         self.list_view.item_child_requested.connect(self.item_child_requested.emit)
         self.list_view.item_update_requested.connect(self.item_update_requested.emit)
@@ -55,6 +66,21 @@ class WorkspaceViews(QTabWidget):
         self.board_view.item_child_requested.connect(self.item_child_requested.emit)
         self.board_view.status_requested.connect(self.status_requested.emit)
         self.board_view.create_requested.connect(self.create_requested.emit)
+
+    def set_project(self, project):
+        """! Hide project-only controls on workspace pages and after a project is removed."""
+        with QSignalBlocker(self):
+            # Qt can select the first unhidden tab while restoring a saved project view.
+            selected = self.currentWidget()
+            if project is None and selected in (self.progress_view, self.documents_view):
+                selected = self.list_view
+            self.setTabVisible(self._progress_tab, project is not None)
+            self.setTabVisible(self._documents_tab, project is not None)
+            self.setCurrentWidget(selected)
+        self.documents_view.load(project)
+        # Avoid building a large history until the user opens the notes tab.
+        if self.currentWidget() is self.progress_view or project is None:
+            self.progress_view.load(project)
 
     def refresh(self, snapshot, items=None, activity=None, *, project=None, pert_items=None):
         """! Refresh workspace views with the new snapshot and scoped results.

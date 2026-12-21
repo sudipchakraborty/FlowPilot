@@ -6,10 +6,10 @@ from datetime import datetime
 from pathlib import Path
 from threading import Lock
 
-from PySide6.QtCore import QLocale, QObject, QRunnable, QSaveFile, QThreadPool, QTimer, QUrl, Qt, Signal, Slot
+from PySide6.QtCore import QLocale, QObject, QRunnable, QSaveFile, QSignalBlocker, QThreadPool, QTimer, QUrl, Qt, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
+    QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -82,8 +82,8 @@ class _Worker(QRunnable):
 class AttachmentPanel(QWidget):
     """! Browse and manage attachments for a selected work item.
 
-    @param service Local or remote file service with list, add, download, and remove methods.
-    @param can_edit Whether add and remove controls are enabled for the session.
+    @param service Local or remote file service with list, add, download, rename and remove methods.
+    @param can_edit Whether the session can change files.
     @param protected_paths Files and directories where downloads cannot be saved.
     @param parent Optional Qt owner.
     @details Listing and file transfer run in a worker thread. While the panel is
@@ -122,7 +122,7 @@ class AttachmentPanel(QWidget):
         headers.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         headers.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.table.itemSelectionChanged.connect(self._update_actions)
-        self.table.cellDoubleClicked.connect(lambda *_: self._open_attachment())
+        self.table.cellActivated.connect(lambda *_: self._open_attachment())
         layout.addWidget(self.table, 1)
 
         self.status = QLabel()
@@ -131,29 +131,35 @@ class AttachmentPanel(QWidget):
         self.status.setAccessibleName("Attachment status")
         layout.addWidget(self.status)
 
-        actions = QHBoxLayout()
         self.add_button = QPushButton("Add files…")
         self.add_button.clicked.connect(self._choose_uploads)
         self.open_button = QPushButton("Open")
         self.open_button.clicked.connect(self._open_attachment)
         self.save_button = QPushButton("Save as…")
         self.save_button.clicked.connect(self._choose_download)
+        self.rename_button = QPushButton("Rename")
+        self.rename_button.clicked.connect(self._rename)
         self.remove_button = QPushButton("Remove")
         self.remove_button.clicked.connect(self._confirm_remove)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self._manual_refresh)
-        actions.addWidget(self.add_button)
-        actions.addWidget(self.refresh_button)
-        actions.addStretch()
-        actions.addWidget(self.open_button)
-        actions.addWidget(self.save_button)
-        actions.addWidget(self.remove_button)
-        layout.addLayout(actions)
+        self._layout_actions(layout)
 
         self._timer = QTimer(self)
         self._timer.setInterval(4000)
         self._timer.timeout.connect(self._auto_refresh)
         self._update_actions()
+
+    def _layout_actions(self, layout):
+        """! Arrange shared file commands in the item details footer."""
+        actions = QHBoxLayout()
+        actions.addWidget(self.add_button)
+        actions.addWidget(self.refresh_button)
+        actions.addStretch()
+        for command in (self.open_button, self.save_button, self.rename_button, self.remove_button):
+            command.setAutoDefault(False)
+            actions.addWidget(command)
+        layout.addLayout(actions)
 
     def set_item(self, item_id: str | None) -> None:
         """! Follow navigation within the item editor or clear the current selection."""
@@ -178,7 +184,7 @@ class AttachmentPanel(QWidget):
     def refresh(self) -> None:
         """! Request the latest attachment list for the current item."""
         item_id = self._item_id
-        if not item_id:
+        if not item_id or self._service is None:
             return
         if self._operation is not None:
             self._reload_pending = True
@@ -226,44 +232,59 @@ class AttachmentPanel(QWidget):
         current = self._selected()
         if records != self._records:
             self._records = records
-            self.table.clearContents()
-            self.table.setRowCount(len(records))
-            for index, record in enumerate(records):
-                size = QLocale().formattedDataSize(record["size"])
-                for column, display in enumerate((record["name"], size, _display_time(record["createdAt"]))):
-                    cell = QTableWidgetItem(display)
-                    if column == 0:
-                        cell.setData(Qt.ItemDataRole.UserRole, record["id"])
-                        cell.setToolTip(record["name"])
-                    self.table.setItem(index, column, cell)
-                if current is not None and current["id"] == record["id"]:
-                    self.table.selectRow(index)
+            with QSignalBlocker(self.table):
+                self.table.clearContents()
+                self.table.setRowCount(len(records))
+                for index, record in enumerate(records):
+                    for column, cell in enumerate(self._cells(record)):
+                        self.table.setItem(index, column, cell)
+                    if current is not None and current["id"] == record["id"]:
+                        self.table.selectRow(index)
         self._update_actions()
+
+    def _cells(self, record):
+        """! Build a row for a stored file. Embedded browsers may provide other record types."""
+        name = QTableWidgetItem(record["name"])
+        name.setData(Qt.ItemDataRole.UserRole, record["id"])
+        name.setToolTip(record["name"])
+        size = QLocale().formattedDataSize(record["size"])
+        return name, QTableWidgetItem(size), QTableWidgetItem(_display_time(record["createdAt"]))
 
     def _selected(self):
         index = self.table.currentRow()
-        if not 0 <= index < len(self._records) or not self.table.selectedItems():
+        if not 0 <= index < len(self._records) or self.table.isRowHidden(index) or not self.table.selectedItems():
             return None
         return self._records[index]
 
     def _update_actions(self):
         record = self._selected()
         free = self._operation is None
-        item_ready = bool(self._item_id) and free
+        item_ready = bool(self._item_id) and free and self._service is not None
         self.add_button.setEnabled(item_ready and self._can_edit)
         self.refresh_button.setEnabled(item_ready)
         self.open_button.setEnabled(
-            free and record is not None and Path(record["name"]).suffix.lower() in _OPEN_SUFFIXES,
+            free and record is not None and self._can_open(record["name"]),
         )
         self.save_button.setEnabled(free and record is not None)
+        self.rename_button.setEnabled(free and self._can_edit and record is not None
+                                     and callable(getattr(self._service, "rename", None)))
         self.remove_button.setEnabled(free and self._can_edit and record is not None)
-        status = self._message or self._load_error or ("No attachments." if self._item_id and not self._records else "")
+        status = self._status_text()
         self.status.setText(status)
         self.status.setVisible(bool(status))
 
+    def _status_text(self):
+        return self._message or self._load_error or ("No attachments." if self._item_id and not self._records else "")
+
     def _choose_uploads(self):
-        choices, _ = self._choose(lambda: QFileDialog.getOpenFileNames(self, "Attach files"))
-        if not choices:
+        item_id = self._item_id
+        choices, _ = self._choose(lambda: QFileDialog.getOpenFileNames(self, "Choose files to upload"))
+        if item_id == self._item_id:
+            self._upload_files(choices)
+
+    def _upload_files(self, choices):
+        """! Transfer selected local files, reporting partial successes separately."""
+        if not choices or not self.add_button.isEnabled():
             return
         service, item_id, limit = self._service, self._item_id, self._max_bytes
 
@@ -299,6 +320,10 @@ class AttachmentPanel(QWidget):
             self.changed.emit(self._item_id)
         self.refresh()
 
+    def _can_open(self, name):
+        """! Only send known document types to the operating system."""
+        return Path(name).suffix.lower() in _OPEN_SUFFIXES
+
     def _open_attachment(self):
         record = self._selected()
         if not self.open_button.isEnabled() or record is None:
@@ -319,10 +344,11 @@ class AttachmentPanel(QWidget):
         if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
             self._message = ""
         else:
-            self._message = "No application could open this file. Use Save as… to keep a copy."
+            self._message = f"No application could open this file. Use {self.save_button.text()} to keep a copy."
 
     def _choose_download(self):
         record = self._selected()
+        item_id = self._item_id
         if record is None:
             return
         try:
@@ -331,15 +357,15 @@ class AttachmentPanel(QWidget):
             self._message = str(error)
             self._update_actions()
             return
-        chosen, _ = self._choose(lambda: QFileDialog.getSaveFileName(self, "Save attachment as", name))
-        if not chosen:
+        chosen, _ = self._choose(lambda: QFileDialog.getSaveFileName(self, "Save a copy", name))
+        if not chosen or item_id != self._item_id:
             return
         path = Path(chosen).resolve()
         if path in self._protected_paths or any(parent in self._protected_paths for parent in path.parents):
             self._message = "Choose a destination outside FlowPilot’s workspace files."
             self._update_actions()
             return
-        service, item_id = self._service, self._item_id
+        service = self._service
 
         def download():
             _, content = service.download(item_id, record["id"])
@@ -351,22 +377,66 @@ class AttachmentPanel(QWidget):
     def _saved(self, _result):
         self._message = "File saved."
 
+    def _rename(self):
+        """! Edit the display filename without replacing the stored file or changing its ID."""
+        record = self._selected()
+        if record is None or not self.rename_button.isEnabled():
+            return
+        item_id = self._item_id
+        prompt = QInputDialog(self)
+        prompt.setWindowTitle("Rename shortcut" if "path" in record else "Rename file")
+        prompt.setLabelText("Display name (the original file stays unchanged)" if "path" in record else "File name")
+        prompt.setTextValue(record["name"])
+        prompt.setOkButtonText("Rename")
+        prompt.resize(420, prompt.sizeHint().height())
+        editor = prompt.findChild(QLineEdit)
+        editor.setMaxLength(255)
+        stem_length = len(Path(record["name"]).stem.encode("utf-16-le")) // 2
+        QTimer.singleShot(0, editor, lambda: editor.setSelection(0, stem_length))
+        accepted = self._choose(prompt.exec)
+        name = prompt.textValue()
+        prompt.deleteLater()
+        if not accepted or name == record["name"] or item_id != self._item_id:
+            return
+        try:
+            validate_attachment_name(name)
+        except WorkspaceError as error:
+            self._message = str(error)
+            self._update_actions()
+            return
+        self._rename_record(record, name)
+
+    def _rename_record(self, record, name):
+        service, item_id = self._service, self._item_id
+        self._message = "Renaming file…"
+        self._begin(lambda: service.rename(item_id, record["id"], name), item_id,
+                    lambda _result: self._after_change("File renamed."))
+
+    def _remove_prompt(self, record):
+        return "Remove attachment", f"Remove {record['name']} from this item?"
+
     def _confirm_remove(self):
         record = self._selected()
-        if record is None:
+        item_id = self._item_id
+        if record is None or not self.remove_button.isEnabled():
             return
-        prompt = QMessageBox(QMessageBox.Icon.Warning, "Remove attachment", "", parent=self)
+        action, question = self._remove_prompt(record)
+        prompt = QMessageBox(QMessageBox.Icon.Warning, action, "", parent=self)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
-        prompt.setText(f"Remove {record['name']} from this item?")
-        remove = prompt.addButton("Remove attachment", QMessageBox.ButtonRole.DestructiveRole)
+        prompt.setText(question)
+        remove = prompt.addButton(action, QMessageBox.ButtonRole.DestructiveRole)
         cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
         prompt.setDefaultButton(cancel)
         prompt.setEscapeButton(cancel)
         self._choose(prompt.exec)
-        if prompt.clickedButton() is remove:
-            service, item_id = self._service, self._item_id
-            self._message = "Removing file…"
-            self._begin(lambda: service.remove(item_id, record["id"]), item_id, self._removed)
+        prompt.deleteLater()
+        if prompt.clickedButton() is remove and item_id == self._item_id:
+            self._remove_record(record)
+
+    def _remove_record(self, record):
+        service, item_id = self._service, self._item_id
+        self._message = "Removing file…"
+        self._begin(lambda: service.remove(item_id, record["id"]), item_id, self._removed)
 
     def _removed(self, _result):
         self._after_change("Attachment removed.")

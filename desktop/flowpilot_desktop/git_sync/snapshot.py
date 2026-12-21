@@ -84,6 +84,11 @@ class LocalAttachments(AttachmentStore):
         with self._repository._locked():
             return self._locked_store().restore(item_id, metadata, content)
 
+    def rename(self, item_id, attachment_id, name):
+        """! Keep metadata updates serialized with package capture and replacement."""
+        with self._repository._locked():
+            return self._locked_store().rename(item_id, attachment_id, name)
+
     def remove(self, item_id, attachment_id):
         """! Recheck item membership under the same lock as retirement."""
         with self._repository._locked():

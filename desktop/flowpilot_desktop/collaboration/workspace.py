@@ -14,7 +14,7 @@ class LocalWorkspace:
     @param repository Underlying revision-aware workspace repository.
     @param accounts Workspace account store.
     @param account Authenticated identity, optional until the first admin is created.
-    @param attachment_service Optional item attachment storage with list/add/download/remove methods.
+    @param attachment_service Optional item attachment storage with list/add/download/rename/remove methods.
     """
 
     def __init__(self, repository, accounts: AccountStore, account: Account | None = None, attachment_service=None):
@@ -70,7 +70,8 @@ class LocalWorkspace:
                 if target is not None and action.get("confirmation") != target["key"]:
                     raise WorkspaceError(f"Type {target['key']} to confirm deletion.", code="confirmation_required")
             result = apply_action(snapshot, action)
-            if self._actor is not None:
+            # A duplicate shortcut selection can leave the history unchanged.
+            if self._actor is not None and len(result["activity"]) > len(snapshot["activity"]):
                 result["activity"][0]["actor"] = actor.username
             return result
 
@@ -124,6 +125,11 @@ class _AuthorizedAttachments:
     def download(self, item_id, attachment_id):
         authorize(self._workspace.account.role, "attachmentDownload")
         return self._service.download(item_id, attachment_id)
+
+    def rename(self, item_id, attachment_id, name):
+        """! Require write access for both local and network display name changes."""
+        authorize(self._workspace.account.role, "attachmentRename")
+        return self._service.rename(item_id, attachment_id, name)
 
     def remove(self, item_id, attachment_id):
         authorize(self._workspace.account.role, "attachmentRemove")

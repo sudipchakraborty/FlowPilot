@@ -22,17 +22,22 @@ def set_options(combo, options, selected):
 
 
 class OptionalDate(QWidget):
-    """A nullable ISO date field with a native popup calendar for selection."""
+    """! Editable date with a native popup calendar and a configurable text format.
+
+    @param date_format Qt display format used for calendar selection and parsing.
+    @param compact Use an arrow beside the text field to fit narrow columns.
+    """
 
     changed = Signal()
 
-    def __init__(self, field_name, parent=None):
+    def __init__(self, field_name, parent=None, *, date_format='yyyy-MM-dd', compact=False):
         super().__init__(parent)
+        self.date_format = date_format
         self.editor = QLineEdit()
         self.editor.setAccessibleName(field_name)
-        self.editor.setPlaceholderText('YYYY-MM-DD')
-        self.editor.setClearButtonEnabled(True)
-        self.editor.setMaxLength(10)
+        self.editor.setPlaceholderText(date_format.upper())
+        self.editor.setClearButtonEnabled(not compact)
+        self.editor.setMaxLength(len(date_format))
         self.calendar = QCalendarWidget()
         self.calendar.setDateRange(QDate(1, 1, 1), QDate(9999, 12, 31))
         self.menu = QMenu(self)
@@ -40,8 +45,12 @@ class OptionalDate(QWidget):
         calendar_action.setDefaultWidget(self.calendar)
         self.menu.addAction(calendar_action)
         calendar_button = QToolButton()
-        calendar_button.setText('Calendar')
+        calendar_button.setText('▾' if compact else 'Calendar')
         calendar_button.setAccessibleName(f'Choose {field_name.lower()}')
+        if compact:
+            self.editor.setFixedWidth(self.editor.fontMetrics().horizontalAdvance('88.88.8888') + 26)
+            calendar_button.setToolTip('Choose date from calendar')
+            calendar_button.setStyleSheet('QToolButton { padding: 6px 8px; } QToolButton::menu-indicator { image: none; }')
         calendar_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         calendar_button.setMenu(self.menu)
         layout = QHBoxLayout(self)
@@ -53,16 +62,20 @@ class OptionalDate(QWidget):
         self.calendar.clicked.connect(self._select_date)
         self.calendar.activated.connect(self._select_date)
 
+    def date(self):
+        """! Return an invalid QDate for empty or incomplete input, without silently correcting it."""
+        return QDate.fromString(self.editor.text(), self.date_format)
+
     def _current_date(self):
-        date = QDate.fromString(self.editor.text(), 'yyyy-MM-dd')
+        date = self.date()
         self.calendar.setSelectedDate(date if date.isValid() else QDate.currentDate())
 
     def _select_date(self, date):
-        self.editor.setText(date.toString('yyyy-MM-dd'))
+        self.editor.setText(date.toString(self.date_format))
         self.menu.close()
 
     def set_value(self, value):
-        """Display a saved ISO date or empty field."""
+        """! Display the supplied date text or an empty field."""
         self.editor.setText(value or '')
 
     def value(self):

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from ..core.document_links import DOCUMENT_LINK_ACTIONS
 from ..core.errors import WorkspaceError
 from ..core.json_file import write_json_atomically
 from ..core.mailbox import mailbox
@@ -22,8 +23,9 @@ from .recovery import (
 
 
 ROLES = ("admin", "editor", "viewer")
-_WRITES = frozenset({"createItem", "updateItem", "moveItem", "deleteItem", "addComment", "setCommentCheck",
-                     "moveCommentLine", "reorderCommentLine", "attachmentAdd", "attachmentRemove"})
+_WRITES = frozenset({"createItem", "updateItem", "moveItem", "deleteItem", "addComment", "importComments", "setCommentCheck",
+                     *DOCUMENT_LINK_ACTIONS,
+                     "moveCommentLine", "reorderCommentLine", "attachmentAdd", "attachmentRename", "attachmentRemove"})
 _ADMIN = frozenset({"updateWorkspace", "saveStatus", "saveMember", "manageAccounts", "manageNotifications", "replaceWorkspace"})
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,79}")
 _HASH = re.compile(r"[0-9a-f]{64}")

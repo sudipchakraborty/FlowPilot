@@ -31,7 +31,8 @@ _RESET_REQUEST = "/password-reset/request"
 _RESET_COMPLETE = "/password-reset/complete"
 _RESET_ROUTES = {_RESET_REQUEST, _RESET_COMPLETE}
 _ATTACHMENT_OPERATIONS = {
-    "list": "attachmentList", "add": "attachmentAdd", "download": "attachmentDownload", "remove": "attachmentRemove",
+    "list": "attachmentList", "add": "attachmentAdd", "download": "attachmentDownload",
+    "rename": "attachmentRename", "remove": "attachmentRemove",
 }
 _LOGGER = logging.getLogger(__name__)
 
@@ -450,7 +451,8 @@ class LanWorkspaceHost:
             raise WorkspaceError("The host does not provide attachment storage.", code="not_found", status=404)
         item_id = payload.get("itemId")
         file_id = payload.get("attachmentId")
-        if not isinstance(item_id, str) or (operation in {"remove", "download"} and not isinstance(file_id, str)):
+        if (not isinstance(item_id, str)
+                or (operation in {"remove", "download", "rename"} and not isinstance(file_id, str))):
             raise WorkspaceError("A work item and valid attachment reference are required.")
         if operation == "list":
             return service.list(item_id)
@@ -463,6 +465,8 @@ class LanWorkspaceHost:
         if operation == "download":
             metadata, content = service.download(item_id, file_id)
             return {"attachment": metadata, "content": base64.b64encode(content).decode("ascii")}
+        if operation == "rename":
+            return service.rename(item_id, file_id, payload.get("name"))
         if operation == "remove":
             return service.remove(item_id, file_id)
         raise WorkspaceError("The attachment operation was not found.", code="not_found", status=404)

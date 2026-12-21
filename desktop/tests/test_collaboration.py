@@ -65,6 +65,18 @@ class CollaborationTests(unittest.TestCase):
         deleted = editor.apply_action({"type": "deleteItem", "id": item["id"], "confirmation": item["key"]}, current["revision"])
         self.assertEqual(deleted["items"], [])
 
+    def test_local_attachment_rename_checks_current_role(self):
+        store = AttachmentStore(self.root / "files", self.repository.read)
+        owner = LocalWorkspace(self.repository, self.accounts, self.owner, store)
+        viewer = LocalWorkspace(self.repository, self.accounts, self.accounts.authenticate("viewer", _PASSWORD), store)
+        action = {"type": "createItem", "item": {"title": "Design", "kind": "project"}}
+        item_id = owner.apply_action(action, 0)["items"][0]["id"]
+        file_id = owner.attachments.add(item_id, "first.txt", b"content")["id"]
+        renamed = owner.attachments.rename(item_id, file_id, "second.txt")
+        with self.assertRaisesRegex(WorkspaceError, "permission"):
+            viewer.attachments.rename(item_id, file_id, "denied.txt")
+        self.assertEqual(viewer.attachments.list(item_id), [renamed])
+
     def test_editor_can_tick_a_saved_checklist_over_lan_and_viewer_cannot(self):
         service = self._start()
         editor, viewer = [self._connect(service, user) for user in ("editor", "viewer")]
@@ -110,6 +122,14 @@ class CollaborationTests(unittest.TestCase):
         metadata = editor.attachments.add(item_id, "drawing.pdf", contents)
         self.assertEqual(viewer.attachments.list(item_id), [metadata])
         self.assertEqual(viewer.attachments.download(item_id, metadata["id"]), (metadata, contents))
+        renamed = editor.attachments.rename(item_id, metadata["id"], "revised plan.pdf")
+        self.assertEqual(renamed, {**metadata, "name": "revised plan.pdf"})
+        with self.assertRaisesRegex(WorkspaceError, "permission"):
+            viewer.attachments.rename(item_id, metadata["id"], "denied.pdf")
+        with self.assertRaisesRegex(WorkspaceError, "valid filename"):
+            editor.attachments.rename(item_id, metadata["id"], "../denied.pdf")
+        self.assertEqual(viewer.attachments.list(item_id), [renamed])
+        self.assertEqual(viewer.attachments.download(item_id, metadata["id"]), (renamed, contents))
         with self.assertRaisesRegex(WorkspaceError, "permission"):
             viewer.attachments.add(item_id, "denied.pdf", contents)
         with self.assertRaisesRegex(WorkspaceError, "permission"):
