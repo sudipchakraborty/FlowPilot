@@ -1,6 +1,7 @@
 """! Authenticated HTTPS service for one authoritative FlowPilot workspace."""
 
 import base64
+import hashlib
 import json
 import logging
 import secrets
@@ -43,6 +44,10 @@ def _public(account: Account, *, include_email=False, include_profile=False) -> 
         result["email"] = account.email
     if include_profile:
         result.update(displayName=account.display_name, avatarPng=encode_avatar(account.avatar_png))
+        if account.is_group_alias:
+            result["groupAlias"] = True
+        if account.separate_login:
+            result["separateLogin"] = True
     return result
 
 
@@ -381,7 +386,12 @@ class LanWorkspaceHost:
         actor = self._accounts.authenticate(payload.get("username"), payload.get("password"))
         # Requests for one token share its session lock and refreshed identity.
         workspace = LocalWorkspace(self._repository, self._accounts, actor, self._attachment_service)
-        return {"token": self._sessions.add(workspace), "account": _public(actor, include_profile=True)}
+        # A recycled login must not inherit a previous user's tracked folders.
+        # Expose a preference identifier only, never the session stamp.
+        identity = self._accounts.identity(actor, "").identity
+        scope = hashlib.sha256(("document folders\0" + identity).encode()).hexdigest()
+        return {"token": self._sessions.add(workspace), "account": _public(actor, include_profile=True),
+                "documentScope": scope}
 
     def _recover(self, address, route, payload):
         recovery = self._password_recovery

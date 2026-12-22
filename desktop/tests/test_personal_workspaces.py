@@ -45,21 +45,24 @@ class PersonalWorkspacesTest(unittest.TestCase):
         self.assertEqual({key for key, _, _ in fresh.personal_choices(second, account)}, {self.home, first, second})
         self.assertEqual(fresh.accounts(first).resolve(account).display_name, "Ada")
 
-    def test_password_rotation_and_profile_edits_follow_owner_without_duplicating_secrets(self):
+    def test_password_rotation_separates_the_workspace_and_keeps_the_original_intact(self):
         child, actor = self.library.create_for("Child", self.home, self.user)
         store = self.library.accounts(child)
         before = account_file(child).read_bytes()
         fresh = store.save_profile(actor, display_name="Grace", current_password="original password",
                                    new_password="rotated password")
-        self.assertEqual(self.accounts.resolve(fresh).display_name, "Grace")
+        self.assertEqual(fresh.display_name, "Grace")
+        self.assertEqual(self.accounts.resolve(self.user).display_name, "Ada")
+        with self.assertRaises(WorkspaceError):
+            self.accounts.resolve(fresh)
         self.assertEqual(account_file(child).read_bytes(), before)
         with self.assertRaises(WorkspaceError):
             store.authenticate("admin", "original password")
         with self.assertRaises(WorkspaceError):
-            self.library.create_for("Expired", self.home, self.user)
-        signed_in = self.accounts.authenticate("admin", "rotated password")
-        self.assertEqual(store.resolve(signed_in).display_name, "Grace")
-        self.assertTrue(self.library.can_switch(self.home, signed_in, child))
+            self.accounts.authenticate("admin", "rotated password")
+        self.assertEqual(store.authenticate("admin", "rotated password").display_name, "Grace")
+        self.assertFalse(self.library.can_switch(self.home, self.user, child))
+        self.assertFalse(self.library.can_switch(child, fresh, self.home))
 
     def test_identical_names_and_passwords_never_grant_unrelated_access(self):
         other, separate = self.library.create("Separate", "admin", "original password")
@@ -85,10 +88,14 @@ class PersonalWorkspacesTest(unittest.TestCase):
             sent = smtp.return_value.send_message.call_args.args[0]
             self.assertEqual(sent["To"], "admin@example.org")
             code = re.search(r"\b[0-9A-F]{4}(?:-[0-9A-F]{4}){5}\b", sent.get_content()).group()
+            with self.assertRaises(WorkspaceError):
+                original.recovery.reset("admin", "admin@example.org", code, "new user password")
             local.recovery.reset("admin", "admin@example.org", code, "new user password")
             with self.assertRaises(WorkspaceError):
                 local.accounts.resolve(actor)
-            self.accounts.authenticate("admin", "new user password")
+            self.accounts.authenticate("admin", "original password")
+            with self.assertRaises(WorkspaceError):
+                self.accounts.authenticate("admin", "new user password")
             local.accounts.authenticate("admin", "new user password")
             local.recovery.request("teammate", "team@example.org")
             self.assertEqual(smtp.call_args.args[0], "child.example.test")

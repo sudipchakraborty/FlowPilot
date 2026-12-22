@@ -178,9 +178,12 @@ class _LookupPane(QWidget):
 
 
 class WorkspaceSettingsDialog(QDialog):
-    """Edit the workspace label, workflow statuses, and available assignees."""
+    """! Edit workspace settings, with optional commands supplied by the signed-in host.
 
-    def __init__(self, snapshot, dispatch, parent=None, *, extra_tabs=()):
+    @param change_password Open the current user's password editor for this workspace.
+    """
+
+    def __init__(self, snapshot, dispatch, parent=None, *, extra_tabs=(), change_password=None):
         super().__init__(parent)
         self.setWindowTitle("Workspace settings")
         # Leave room for the host's email and collaboration tabs on scaled displays.
@@ -194,13 +197,24 @@ class WorkspaceSettingsDialog(QDialog):
 
         general = QWidget()
         form = QFormLayout(general)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.name = QLineEdit(snapshot["workspace"]["name"])
+        self.name.setAccessibleName("Workspace name")
         self.name.setMaxLength(100)
         self.name.returnPressed.connect(self._save_name)
-        form.addRow("Workspace name", self.name)
+        name_row = QHBoxLayout()
+        name_row.addWidget(self.name, 1)
         save = button("Save name", primary=True)
         save.clicked.connect(self._save_name)
-        form.addRow(save)
+        name_row.addWidget(save)
+        self.change_password = None
+        if change_password is not None:
+            self.change_password = button("Change password…")
+            self.change_password.setToolTip("Change your sign-in password for this workspace only.")
+            self.change_password.setAutoDefault(False)
+            self.change_password.clicked.connect(change_password)
+            name_row.addWidget(self.change_password)
+        form.addRow("Workspace name", name_row)
         self.message = text_label(role="muted")
         self.message.setWordWrap(True)
         form.addRow(self.message)

@@ -29,12 +29,13 @@ def lan_target(workspace) -> dict | None:
                    getattr(workspace, "fingerprint", None))
 
 
-def resume_lan(target: dict, remember, username: str) -> RemoteWorkspace | None:
+def resume_lan(target: dict, remember, username: str, *, document_scope: str | None = None) -> RemoteWorkspace | None:
     """! Make one fresh login attempt at the last confirmed LAN endpoint.
 
     @param target Connection coordinates previously returned by lan_target.
     @param remember Credential adapter for this Windows user.
     @param username Account confirmed during the last successful sign-in.
+    @param document_scope Opaque identity saved at sign-in, absent for older hosts and routes.
     @return An authenticated session or None to return to interactive sign-in.
     """
     if not isinstance(target, dict) or remember is None or not remember.available:
@@ -53,7 +54,9 @@ def resume_lan(target: dict, remember, username: str) -> RemoteWorkspace | None:
         # The existing transport verifies the server's certificate before it
         # sends a login request. Never replace this pin with a discovery result.
         session = RemoteWorkspace.connect(route["host"], route["port"], route["fingerprint"], expected, password)
-        if session.account.username != expected:
+        # Once a stable identity is known, an absent or changed one requires manual sign-in.
+        if session.account.username != expected or (document_scope is not None
+                                                     and session.document_scope != document_scope):
             session.close()
             return None
         return session

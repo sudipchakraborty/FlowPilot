@@ -9,11 +9,15 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QLineEdit, QMessageBox, QPushButton, QToolButton
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QLabel, QLineEdit, QListWidget, QMessageBox,
+    QPushButton, QTabWidget, QToolButton,
+)
 
 from flowpilot_desktop.collaboration.accounts import AccountStore
 from flowpilot_desktop.connections import SignInDialog
 from flowpilot_desktop.create_workspace_dialog import CreateWorkspaceDialog
+from flowpilot_desktop.core import WorkspaceError
 from flowpilot_desktop.core.transfer import read_workspace_export
 from flowpilot_desktop.desktop_workspaces import DesktopWorkspaces
 from flowpilot_desktop.editor import ItemDialog
@@ -78,8 +82,18 @@ class DesktopWorkspaceTest(unittest.TestCase):
             raise failures[0]
         warning.assert_not_called()
 
-    def login(self, dialog, password="original password", username="owner"):
+    def assert_blank_login(self, dialog):
+        """! Check the visible local form in a controller without a credential vault."""
         self.assertIsInstance(dialog, SignInDialog)
+        fields = {field for field in dialog.findChildren(QLineEdit) if field.isVisible()}
+        self.assertEqual(fields, {dialog.local_user, dialog.local_password})
+        self.assertFalse(any(field.text() for field in fields))
+        self.assertFalse(dialog.local_feedback.text())
+        for kind in (QComboBox, QListWidget, QCheckBox):
+            self.assertFalse(any(control.isVisible() for control in dialog.findChildren(kind)))
+
+    def login(self, dialog, password="original password", username="owner"):
+        self.assert_blank_login(dialog)
         dialog.local_user.setText(username)
         dialog.local_password.setText(password)
         dialog.local_open.click()
@@ -102,12 +116,6 @@ class DesktopWorkspaceTest(unittest.TestCase):
         self.assertEqual(len(buttons), 1)
         return buttons[0]
 
-    def choose_workspace(self, dialog, path):
-        self.assertIsInstance(dialog, SignInDialog)
-        picker = dialog.local_picker
-        picker.setCurrentIndex(next(i for i in range(picker.count()) if picker.itemData(i) == path))
-        self.assertEqual(picker.currentData(), path)
-
     def test_switch_workspace_from_sidebar_and_back_from_file_menu(self):
         other, _ = self.library.create("Another", "owner", "second password")
         self.modal(lambda: self.desktop.sign_in(self.home), self.login)
@@ -121,23 +129,19 @@ class DesktopWorkspaceTest(unittest.TestCase):
 
         def select_other(dialog):
             self.assertEqual(dialog.windowTitle(), "Switch workspace")
-            self.assertEqual(dialog.local_picker.currentText(), "Example (current)")
-            self.choose_workspace(dialog, other)
             self.login(dialog, "second password")
-
-        def select_original(dialog):
-            self.choose_workspace(dialog, self.home)
-            self.login(dialog)
 
         self.modal(lambda: QTest.mouseClick(switch, Qt.LeftButton), select_other)
         self.assertEqual(self.desktop.window.workspace_path, other)
+        self.assertEqual(self.desktop.workspace_choices(), [(other, "Another", True)])
         self.assertEqual(self.controller().active_path, other)
-        self.modal(self.file_action("Switch workspace…").trigger, select_original)
+        self.modal(self.file_action("Switch workspace…").trigger, self.login)
         self.assertEqual(self.desktop.window.workspace_path, self.home)
+        self.assertEqual(self.desktop.workspace_choices(), [(self.home, "Example", True)])
         self.assertEqual(self.controller().active_path, self.home)
 
     def test_switch_with_hidden_sidebar_keeps_current_session_on_failed_sign_in_and_cancel(self):
-        other, _ = self.library.create("Another", "owner", "second password")
+        self.library.create("Another", "owner", "second password")
         self.modal(lambda: self.desktop.sign_in(self.home), self.login)
         window = self.desktop.window
         window.sidebar_toggle.click()
@@ -147,10 +151,11 @@ class DesktopWorkspaceTest(unittest.TestCase):
                         console.mapToGlobal(console.rect().topLeft()).x())
 
         def cancel(dialog):
-            self.choose_workspace(dialog, other)
+            self.assert_blank_login(dialog)
             dialog.local_user.setText("owner")
-            dialog.local_password.setText("original password")
+            dialog.local_password.setText("wrong password")
             dialog.local_open.click()
+            self.assertIsNone(dialog.session)
             self.assertTrue(dialog.local_feedback.text())
             self.assertTrue(dialog.isVisible())
             dialog.reject()
@@ -164,20 +169,91 @@ class DesktopWorkspaceTest(unittest.TestCase):
         self.assertIs(self.switch_button(), switch)
         self.assertTrue(window.sidebar.isAncestorOf(switch))
 
-    def test_switch_with_one_workspace_explains_local_and_lan_options(self):
+    def test_switch_with_one_workspace_offers_local_login_and_lan_tab(self):
         self.modal(lambda: self.desktop.sign_in(self.home), self.login)
         window = self.desktop.window
 
         def inspect(dialog):
-            self.assertEqual(dialog.local_picker.currentData(), self.home)
-            self.assertFalse(dialog.local_picker.isEnabled())
-            self.assertIn("Create workspace", dialog.local_help.text())
-            self.assertIn("LAN", dialog.local_help.text())
+            self.assert_blank_login(dialog)
+            tabs = dialog.findChild(QTabWidget)
+            self.assertEqual(tabs.currentIndex(), 0)
+            self.assertIn("LAN", tabs.tabText(1))
             dialog.reject()
 
         self.modal(self.switch_button().click, inspect)
         self.assertIs(self.desktop.window, window)
         self.assertFalse(self.desktop._signing_out)
+
+    def test_permissions_hide_names_before_sign_in_and_revoke_an_open_window(self):
+        from flowpilot_desktop.administration.service import SuperuserService
+
+        accounts = self.library.accounts(self.home)
+        admin = accounts.authenticate("owner", "original password")
+        accounts.save_account(admin, "sam", "editor", "other password")
+        private, _ = self.library.create_for("Owner only", self.home, admin)
+        service = SuperuserService(self.library, self.home, admin, "original password")
+        home = next(row for row in service.directory().workspaces if not row.key)
+
+        def login(dialog):
+            for label in dialog.findChildren(QLabel):
+                self.assertNotIn("Owner only", label.text())
+                self.assertNotIn("Example", label.text())
+            self.login(dialog, "other password", "sam")
+
+        self.modal(lambda: self.desktop.sign_in(self.home), login)
+        window = self.desktop.window
+        self.assertEqual(list(self.make_active_menu()), ["Example"])
+        self.assertEqual(self.desktop.workspace_choices(), [(self.home, "Example", True)])
+        self.assertFalse(self.library.can_switch(self.home, window.repository.account, private))
+        window.open_project("first")
+        service.set_permissions(home, service.permissions(home), {"owner"})
+        self.assertEqual(self.desktop.workspace_choices(), [])
+        self.assertFalse(window._session_invalid)
+        window._poll_workspace()
+        for _ in range(200):
+            if window._session_invalid:
+                break
+            QTest.qWait(15)
+        self.assertTrue(window._session_invalid)
+        self.assertTrue(window.signed_out_page.isVisible())
+        self.assertNotIn("Example", window.windowTitle())
+        self.assertFalse(window.workspace_menu._workspace_info.isEnabled())
+        self.assertFalse(window.workspace_menu._active_action.isEnabled())
+        self.assertEqual(window.sidebar.workspace_list.count(), 0)
+        with self.assertRaises(WorkspaceError):
+            window.repository.read()
+
+    def test_direct_user_permissions_refresh_after_an_external_transfer(self):
+        from flowpilot_desktop.administration.service import SuperuserService
+
+        accounts = self.library.accounts(self.home)
+        admin = accounts.authenticate("owner", "original password")
+        accounts.save_account(admin, "sam", "viewer", "other password")
+        path, _ = self.library.create_for("Library project", self.home, admin)
+        self.modal(lambda: self.desktop.sign_in(self.home),
+                   lambda dialog: self.login(dialog, "other password", "sam"))
+        window = self.desktop.window
+        picker = window.sidebar.workspace_list
+        self.assertEqual(picker.count(), 1)
+        service = SuperuserService(self.library, self.home, admin, "original password")
+
+        def transfer(target, expected):
+            directory = service.directory()
+            service.transfer_workspace(next(w for w in directory.workspaces if w.key),
+                                       next(u for u in directory.users if u.key.username == target))
+            window._choices_timer.timeout.emit()
+            for _ in range(200):
+                if picker.count() == expected:
+                    break
+                QTest.qWait(15)
+            self.assertEqual(picker.count(), expected)
+            self.assertEqual("Library project" in self.make_active_menu(), expected == 2)
+
+        transfer("sam", 2)
+        self.assertTrue(self.library.can_switch(self.home, window.repository.account, path))
+        transfer("owner", 1)
+        self.assertFalse(self.library.can_switch(self.home, window.repository.account, path))
+        self.assertTrue(window.isVisible())
 
     def create(self, dialog):
         self.assertIsInstance(dialog, CreateWorkspaceDialog)
@@ -345,6 +421,33 @@ class DesktopWorkspaceTest(unittest.TestCase):
         self.assertEqual(self.desktop.window.snapshot["items"][0]["title"], "New project")
         self.assertEqual((self.home.read_bytes(), account_file(self.home).read_bytes()), original)
 
+    def test_from_an_isolated_workspace_creation_requires_its_own_login(self):
+        accounts = self.library.accounts(self.home)
+        signed_in = accounts.authenticate("owner", "original password")
+        child, actor = self.library.create_for("Child", self.home, signed_in)
+        self.library.accounts(child).save_profile(actor, current_password="original password",
+                                                  new_password="child password")
+        self.modal(lambda: self.desktop.sign_in(child), lambda d: self.login(d, "child password"))
+
+        def create_independent(dialog):
+            self.assertIsInstance(dialog, CreateWorkspaceDialog)
+            dialog.name.setText("Separate")
+            dialog.submit.click()
+            self.assertTrue(dialog.isVisible())
+            dialog.password.setText("separate password")
+            dialog.repeat.setText("separate password")
+            dialog.submit.click()
+
+        self.modal(self.desktop.create_workspace, create_independent)
+        target = self.desktop.active_path
+        self.assertEqual(self.desktop.window.snapshot["workspace"]["name"], "Separate")
+        self.assertNotIn(target, {self.home, child})
+        self.assertEqual(set(self.make_active_menu()), {"Separate"})
+        self.library.accounts(target).authenticate("owner", "separate password")
+        for password in ("original password", "child password"):
+            with self.assertRaises(WorkspaceError):
+                self.library.accounts(target).authenticate("owner", password)
+
     def test_sidebar_add_switch_and_reopen_under_current_identity(self):
         self.library.create("Other user", "owner", "other password")
         self.modal(lambda: self.desktop.sign_in(self.home), self.login)
@@ -376,11 +479,10 @@ class DesktopWorkspaceTest(unittest.TestCase):
             self.assertEqual(self.desktop.window.sidebar.workspace_list.currentItem().data(Qt.UserRole), path)
             self.assertEqual(self.desktop.window.repository.account.username, "owner")
 
-        def select_original(dialog):
-            self.choose_workspace(dialog, self.home)
-            self.assertTrue(dialog.result())
-        self.modal(self.switch_button().click, select_original)
-        self.assertEqual(self.desktop.window.workspace_path, self.home)
+        # A fresh login with shared credentials keeps the last authorized workspace.
+        self.modal(self.switch_button().click, self.login)
+        self.assertEqual(self.desktop.window.workspace_path, created)
+        self.assertEqual(self.desktop.window.sidebar.workspace_list.count(), 2)
 
     def test_recovery_settings_in_a_personal_workspace_configure_the_original_sender(self):
         self.modal(lambda: self.desktop.sign_in(self.home), self.login)
@@ -515,40 +617,57 @@ class DesktopWorkspaceTest(unittest.TestCase):
         other, _ = self.library.create("Another", "owner", "second password")
 
         def failed_login(dialog):
-            self.assertEqual(dialog.local_picker.currentData(), other)
+            self.assert_blank_login(dialog)
             dialog.local_user.setText("owner")
-            dialog.local_password.setText("original password")
+            dialog.local_password.setText("incorrect password")
             dialog.local_open.click()
             self.assertTrue(dialog.isVisible())
             self.assertTrue(dialog.local_feedback.text())
             dialog.reject()
 
-        self.modal(self.make_active_menu()["Another"].trigger, failed_login)
+        self.assertNotIn("Another", self.make_active_menu())
+        self.modal(self.switch_button().click, failed_login)
         self.assertIs(self.desktop.window, first)
-        other.write_text("invalid JSON", encoding="utf-8")
-        with patch.object(QMessageBox, "warning") as warning:
-            QTimer.singleShot(0, lambda: self.login(self.app.activeModalWidget(), "second password"))
+        with patch.object(QMessageBox, "warning") as warning, patch.object(SignInDialog, "exec") as prompt:
             self.desktop.make_active(other)
         warning.assert_called_once()
+        prompt.assert_not_called()
+        self.assertIs(self.desktop.window, first)
+        other.write_text("invalid JSON", encoding="utf-8")
+        with self.assertRaisesRegex(WorkspaceError, "Invalid workspace JSON"):
+            self.modal(lambda: self.desktop.sign_in(other), lambda dialog: self.login(dialog, "second password"))
         self.assertIs(self.desktop.window, first)
         self.assertTrue(first.isVisible())
         self.assertEqual(self.controller().active_path, self.home)
 
-    def test_new_launch_selects_last_active_and_allows_choosing_original_before_sign_in(self):
+    def test_new_launch_uses_credentials_to_leave_an_independent_last_workspace(self):
         path, _ = self.library.create("Another", "owner", "second password")
         self.modal(lambda: self.desktop.sign_in(path), lambda dialog: self.login(dialog, "second password"))
         self.close_window()
         self.desktop = self.controller()
 
-        def choose_original(dialog):
-            self.assertEqual(dialog.local_picker.currentData(), path)
-            dialog.local_picker.setCurrentIndex(1)
-            self.assertEqual(dialog.local_picker.currentData(), self.home)
-            self.login(dialog)
-
-        self.modal(lambda: self.desktop.sign_in(self.desktop.active_path), choose_original)
+        self.assertEqual(self.desktop.active_path, path)
+        self.modal(lambda: self.desktop.sign_in(self.desktop.active_path), self.login)
         self.assertEqual(self.desktop.window.workspace_path, self.home)
         self.assertEqual(self.controller().active_path, self.home)
+
+    def test_explicit_target_rejects_credentials_valid_only_in_another_workspace(self):
+        other, _ = self.library.create("Another", "owner", "second password")
+
+        def wrong_workspace(dialog):
+            self.assert_blank_login(dialog)
+            dialog.local_user.setText("owner")
+            dialog.local_password.setText("original password")
+            dialog.local_open.click()
+            self.assertIsNone(dialog.session)
+            self.assertTrue(dialog.local_feedback.text())
+            self.assertTrue(dialog.isVisible())
+
+        self.modal(lambda: self.desktop.sign_in(other), wrong_workspace)
+        self.assertIsNone(self.desktop.window)
+        self.assertEqual(self.controller().active_path, self.home)
+        self.modal(lambda: self.desktop.sign_in(other), lambda dialog: self.login(dialog, "second password"))
+        self.assertEqual(self.desktop.window.workspace_path, other)
 
     def test_explicit_launch_does_not_forget_selection_and_unreadable_account_store_can_be_skipped(self):
         path, _ = self.library.create("Another", "owner", "second password")
@@ -563,10 +682,10 @@ class DesktopWorkspaceTest(unittest.TestCase):
         self.desktop = self.controller()
 
         def fallback(dialog):
-            self.assertIn("unavailable", dialog.local_feedback.text())
-            self.assertEqual(dialog.local_picker.currentData(), self.home)
+            read.assert_not_called()
             self.login(dialog)
 
-        self.modal(lambda: self.desktop.sign_in(self.desktop.active_path), fallback)
+        with patch.object(AccountStore, "_read", autospec=True, side_effect=AccountStore._read) as read:
+            self.modal(lambda: self.desktop.sign_in(self.desktop.active_path), fallback)
         self.assertEqual(self.desktop.window.workspace_path, self.home)
         self.assertEqual(account_file(path).read_text(encoding="utf-8"), "broken account store")

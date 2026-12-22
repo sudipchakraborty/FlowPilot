@@ -12,13 +12,14 @@ class ProgressInfoView(ItemNotes):
 
     @param items Callable returning the latest work items for this workspace.
     @param write Optional action callback for editors and administrators.
+    @param can_export Allow copying notes and exporting the saved history as a report.
     """
 
     export_requested = Signal()
     send_requested = Signal()
 
-    def __init__(self, items, write=None, parent=None):
-        super().__init__(items, write, parent)
+    def __init__(self, items, write=None, parent=None, *, can_export=True):
+        super().__init__(items, write, parent, can_copy=can_export)
         self._drafts = {}
         self.layout().setContentsMargins(0, 9, 0, 0)
         self.export_button = button("Export PDF")
@@ -27,11 +28,13 @@ class ProgressInfoView(ItemNotes):
         self.send_button = button("Send")
         self.send_button.setToolTip("Choose a recipient and send all saved updates as a PDF")
         self.send_button.clicked.connect(self.send_requested.emit)
-        self.send_button.setVisible(write is not None)
-        for control in (self.export_button, self.send_button):
+        for control, allowed in ((self.export_button, can_export), (self.send_button, write is not None)):
             control.setEnabled(False)
             self.toolbar.add_button(control)
-            self.history.reloaded.connect(control.setEnabled)
+            if allowed:
+                self.history.reloaded.connect(control.setEnabled)
+            else:
+                control.hide()
         self.draft_hint = text_label("Unsaved draft · Excluded from PDF", "muted")
         self.draft_hint.hide()
         self.composer.footer.insertWidget(1, self.draft_hint)

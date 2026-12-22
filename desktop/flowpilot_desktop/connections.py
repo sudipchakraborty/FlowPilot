@@ -2,10 +2,10 @@
 
 from functools import partial
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit,
-    QListWidget, QListWidgetItem, QMessageBox, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QMessageBox, QSizePolicy, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .background import BackgroundJob
@@ -18,12 +18,10 @@ from .password_field import PasswordField
 from .password_recovery_dialog import PasswordRecoveryDialog
 
 
-def _line(label, *, password=False):
+def _line(label):
     field = QLineEdit()
     field.setAccessibleName(label)
-    field.setMaxLength(256 if password else 140)
-    if password:
-        field.setEchoMode(QLineEdit.EchoMode.Password)
+    field.setMaxLength(140)
     return field
 
 
@@ -52,8 +50,8 @@ class _RememberSignInFields:
         self.username.textEdited.connect(self._username_edited)
         self.password.textEdited.connect(self._password_edited)
 
-    def set_scope(self, scope, *, load=True, reset=False):
-        if reset or (scope != self.scope and self.scope is not None):
+    def set_scope(self, scope, *, load=True):
+        if scope != self.scope and self.scope is not None:
             self.username.setText("")
             self.password.setText("")
             self.password.mask()
@@ -88,11 +86,17 @@ class _RememberSignInFields:
         self._autofilled = False
 
     def _choice_changed(self, checked):
-        if not checked:
+        if not checked and self.scope is not None and self._autofilled:
             try:
-                self.store.forget(self.scope)
+                self._forget_matching(self.scope, self.username.text())
             except OSError:
                 self.feedback.setText("The saved sign-in could not be removed from Windows Credential Manager.")
+
+    def _forget_matching(self, scope, username):
+        """! Opting out for one ID must leave a different user's saved login intact."""
+        saved = self.store.load(scope)
+        if saved is not None and saved[0].casefold() == username.strip().casefold():
+            self.store.forget(scope)
 
     def signed_in(self, parent, username, password):
         """! Only a successful vault save allows automatic sign-in on the next launch."""
@@ -102,23 +106,21 @@ class _RememberSignInFields:
             if self.choice.isChecked():
                 self.store.save(self.scope, username, password)
                 return True
-            else:
-                self.store.forget(self.scope)
+            self._forget_matching(self.scope, username)
         except OSError:
             QMessageBox.warning(parent, "Remember sign-in", "Windows could not update your saved sign-in details.")
         return False
 
-    def password_reset(self, username):
+    def password_reset(self, username, scope):
+        """! Invalidate only the reset login without binding future sign-ins to it."""
         self.username.setText(username)
         self.password.setText("")
         self.password.mask()
         self.choice.setChecked(False)
         self._autofilled = False
-        if self.store is not None and self.store.available and self.scope is not None:
+        if self.store is not None and self.store.available and scope is not None:
             try:
-                saved = self.store.load(self.scope)
-                if saved is not None and saved[0].casefold() == username.casefold():
-                    self.store.forget(self.scope)
+                self._forget_matching(scope, username)
             except OSError:
                 self.feedback.setText("Password updated. Windows could not remove the saved sign-in details.")
                 return
@@ -134,49 +136,30 @@ class SignInDialog(QDialog):
     @param remembered_sign_in Optional credential store for this Windows user.
     @param local_scope Stable identity of the active local workspace.
     @param local_recovery Optional local password recovery service.
-    @param local_choices Optional (key, display name) pairs, current workspace first.
-    @param select_local Resolve a key to accounts, session factory, scope and recovery.
-    @param switching Keep the previous workspace available while choosing a new session.
-    @param resume_local Optional resolver returning a session when the current identity has access.
+    @param switching Identify a switch while the previous session remains open.
     @param autofill Suppress saved passwords after sign-out or a failed startup check.
+    @param authenticate_local Optional callback accepting username and password. It returns
+        the authenticated session and vault scope. Omit for first setup or a fixed store.
     """
 
     def __init__(self, accounts, local_session, parent=None, *, remembered_sign_in=None, local_scope=None,
-                 local_recovery=None, local_choices=(), select_local=None, switching=False, resume_local=None,
-                 autofill=True):
+                 local_recovery=None, switching=False, autofill=True, authenticate_local=None):
         super().__init__(parent)
-        self._switching = switching
-        self._resume_local = resume_local
         self.setWindowTitle("Switch workspace" if switching else "Open FlowPilot")
-        self.resize(650, 430)
         self.session = None
-        self.remembered = None  # An in-session workspace switch inherits the original choice.
+        self.remembered = None
         self.accounts = accounts
         self.local_session = local_session
         self.local_recovery = local_recovery
-        self.local_scope = local_scope
-        self.setup = not accounts.has_accounts()
+        self._authenticate_local = authenticate_local
+        self.setup = authenticate_local is None and not accounts.has_accounts()
         layout = QVBoxLayout(self)
-        layout.addWidget(text_label("Switch workspace" if switching else "Open your workspace", "heading"))
-        tabs = QTabWidget()
-        layout.addWidget(tabs, 1)
+        self.heading = text_label(role="heading")
+        layout.addWidget(self.heading)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs, 1)
         local = QWidget()
         self.local_form = QFormLayout(local)
-        self.local_help = text_label(role="muted")
-        self.local_help.setWordWrap(True)
-        self.local_form.addRow(self.local_help)
-        self.local_picker = None
-        if local_choices:
-            self._select_local = select_local
-            self._local_index = 0
-            self.local_picker = QComboBox()
-            self.local_picker.setAccessibleName("Workspace")
-            self.local_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            for key, label in local_choices:
-                self.local_picker.addItem(label, key)
-            self.local_picker.setEnabled(select_local is not None and self.local_picker.count() > 1)
-            self.local_picker.currentIndexChanged.connect(self._change_local_workspace)
-            self.local_form.addRow("Workspace", self.local_picker)
         self.local_user = _line("Local username")
         self.local_password = PasswordField("Local password")
         self.repeat = PasswordField("Confirm local password")
@@ -192,8 +175,6 @@ class SignInDialog(QDialog):
         self.local_forgot.setAutoDefault(False)
         self.local_forgot.clicked.connect(self._recover_local)
         self.local_open.clicked.connect(self._sign_in_local)
-        self.local_password.returnPressed.connect(self._sign_in_local)
-        self.repeat.returnPressed.connect(self._sign_in_local)
         self.local_feedback = text_label()
         self.local_feedback.setObjectName("errorText")
         self.local_feedback.setWordWrap(True)
@@ -206,8 +187,12 @@ class SignInDialog(QDialog):
         actions.addStretch()
         self.local_form.addRow(actions)
         self.local_form.addRow(self.local_feedback)
-        self._local_mode()
-        tabs.addTab(local, "This computer")
+        if authenticate_local is None:
+            self.local_memory.set_scope(local_scope, load=not self.setup)
+        else:
+            # Offer opt-in without reading, clearing or binding a previous login.
+            self.local_memory.choice.setVisible(remembered_sign_in is not None and remembered_sign_in.available)
+        self.tabs.addTab(local, "This computer")
 
         self.join_panel = QWidget()
         join_form = QFormLayout(self.join_panel)
@@ -241,7 +226,6 @@ class SignInDialog(QDialog):
         self.remote_forgot.setAutoDefault(False)
         self.remote_forgot.clicked.connect(self._recover_remote)
         self.join.clicked.connect(self._sign_in_remote)
-        self.remote_password.returnPressed.connect(self._sign_in_remote)
         self.remote_feedback = text_label(role="muted")
         self.remote_feedback.setWordWrap(True)
         self.remote_memory = _RememberSignInFields(remembered_sign_in, self.remote_user, self.remote_password,
@@ -259,71 +243,31 @@ class SignInDialog(QDialog):
         self.join_job = BackgroundJob(self)
         self.join_job.finished.connect(self._joined)
         self._discard_join = False
-        tabs.addTab(self.join_panel, "Join LAN workspace")
-        tabs.currentChanged.connect(self._tab_changed)
+        self.tabs.addTab(self.join_panel, "Join via LAN")
+        self.tabs.currentChanged.connect(self._tab_changed)
         self._searched = False
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         close.rejected.connect(self.reject)
         layout.addWidget(close)
-        if switching and self.local_picker is not None and self.local_picker.isEnabled():
-            self.local_picker.setFocus()
-        else:
-            self.local_user.setFocus()
+        self.resize(480, self.height())
+        self._local_mode()
+        self.local_user.setFocus()
 
-    def _change_local_workspace(self, index):
-        """! Bind the form to the selected workspace only after its account store opens."""
-        if index == self._local_index:
-            return
-        if index < 0 or self._select_local is None:
-            with QSignalBlocker(self.local_picker):
-                self.local_picker.setCurrentIndex(self._local_index)
-            return
-        try:
-            target = self._select_local(self.local_picker.itemData(index))
-            if self._resume_local is not None:
-                session = self._resume_local(target)
-                if session is not None:
-                    self.session = session
-                    self.accept()
-                    return
-            setup = not target.accounts.has_accounts()
-        except (OSError, ValueError, WorkspaceError) as error:
-            with QSignalBlocker(self.local_picker):
-                self.local_picker.setCurrentIndex(self._local_index)
-            self.local_feedback.setText(str(error))
-            return
-        self._local_index = index
-        self.accounts = target.accounts
-        self.local_session = target.session
-        self.local_recovery = target.recovery
-        self.local_scope = target.scope
-        self.setup = setup
-        self.local_feedback.clear()
-        self.repeat.setText("")
-        self.repeat.mask()
-        self.local_email.setText("")
-        self._local_mode(reset=True)
-
-    def _local_mode(self, *, reset=False):
-        if self.setup:
-            help_text = "Create the first administrator for this workspace."
-        elif self._switching and self.local_picker is not None and self.local_picker.count() > 1:
-            help_text = "Your workspaces open immediately. Other workspaces require a sign-in."
-        elif self._switching:
-            help_text = ("Only one local workspace is available. Use File → Create workspace to add another, "
-                         "or join a LAN workspace.")
-        else:
-            help_text = "Sign in to the workspace stored on this computer."
-        self.local_help.setText(help_text)
+    def _local_mode(self):
+        """! Show confirmation and recovery email only for first-time account creation."""
         self.local_open.setText("Create administrator" if self.setup else "Sign in")
         self.local_form.setRowVisible(self.repeat, self.setup)
         self.local_form.setRowVisible(self.local_email, self.setup)
         self.local_forgot.setVisible(not self.setup and self.local_recovery is not None)
-        self.local_memory.set_scope(self.local_scope, load=not self.setup, reset=reset)
+        self._tab_changed(self.tabs.currentIndex())
 
     def _recover_local(self):
-        if self.local_recovery is not None and not self.setup:
-            self._recover(self.local_recovery.request, self.local_recovery.reset, self.local_memory)
+        if self.local_recovery is None or self.setup:
+            return
+        recovery = self.local_recovery
+        if getattr(recovery, "workspace_required", False) is True:
+            recovery = recovery.for_dialog()
+        self._recover(recovery.request, recovery.reset, self.local_memory, recovery=recovery)
 
     def _recover_remote(self):
         host, port = self.ip.text().strip(), self.port.value()
@@ -337,27 +281,38 @@ class SignInDialog(QDialog):
         self._recover(partial(RemoteWorkspace.request_password_reset, host, port, fingerprint),
                       partial(RemoteWorkspace.reset_password, host, port, fingerprint), self.remote_memory)
 
-    def _recover(self, request_code, reset_password, fields):
-        dialog = PasswordRecoveryDialog(request_code, reset_password, username=fields.username.text(), parent=self)
+    def _recover(self, request_code, reset_password, fields, *, recovery=None):
+        dialog = PasswordRecoveryDialog(
+            request_code, reset_password, username=fields.username.text().strip(), parent=self,
+            workspace_required=getattr(recovery, "workspace_required", False) is True,
+        )
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted:
-                fields.password_reset(dialog.username.text().strip())
+                scope = getattr(recovery, "reset_scope", fields.scope)
+                fields.password_reset(dialog.username.text().strip(), scope)
                 fields.password.setFocus()
         finally:
             dialog.deleteLater()
 
     def _sign_in_local(self):
-        user, password = self.local_user.text(), self.local_password.text()
+        user, password = self.local_user.text().strip(), self.local_password.text()
         try:
-            if self.setup:
-                if password != self.repeat.text():
-                    raise ValueError("The passwords do not match.")
-                account = self.accounts.bootstrap(user, password, email=self.local_email.text().strip() or None)
+            if self._authenticate_local is not None:
+                self.session, self.local_memory.scope = self._authenticate_local(user, password)
+                account = self.session.account
             else:
-                account = self.accounts.authenticate(user, password)
-            self.session = self.local_session(account)
+                if self.setup:
+                    if password != self.repeat.text():
+                        raise ValueError("The passwords do not match.")
+                    account = self.accounts.bootstrap(user, password, email=self.local_email.text().strip() or None)
+                else:
+                    account = self.accounts.authenticate(user, password)
+                self.session = self.local_session(account)
         except (OSError, ValueError, WorkspaceError) as error:
-            self.local_feedback.setText(str(error))
+            if isinstance(error, WorkspaceError) and error.code == "authentication_required":
+                self.local_feedback.setText("Incorrect username or password.")
+            else:
+                self.local_feedback.setText(str(error))
             if self.setup and self.accounts.has_accounts():
                 self.setup = False
                 self._local_mode()
@@ -369,6 +324,15 @@ class SignInDialog(QDialog):
         self.accept()
 
     def _tab_changed(self, index):
+        """! Fit only the visible form and route Return through its default button once."""
+        self.heading.setText("Create the first administrator" if self.setup and index == 0 else "Sign in to FlowPilot")
+        for i in range(self.tabs.count()):
+            vertical = QSizePolicy.Policy.Minimum if i == index else QSizePolicy.Policy.Ignored
+            self.tabs.widget(i).setSizePolicy(QSizePolicy.Policy.Preferred, vertical)
+        self.tabs.updateGeometry()
+        self.layout().activate()
+        self.resize(self.width(), self.minimumSizeHint().height())
+        (self.join if index else self.local_open).setDefault(True)
         if index == 0 and self.join_job.running:
             # A late response must not sign in after the user has chosen a local workspace.
             self._discard_join = True
@@ -436,6 +400,8 @@ class SignInDialog(QDialog):
 
 
 class _AccountEditor(QDialog):
+    """! Create or edit an account. Only a newly entered password can be revealed."""
+
     def __init__(self, workspace, account=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Edit account" if account else "Add account")
@@ -451,7 +417,7 @@ class _AccountEditor(QDialog):
         for role in ROLES:
             self.role.addItem(role.title(), role)
         self.role.setCurrentIndex(self.role.findData(account.role if account else "editor"))
-        self.password = _line("Password", password=True)
+        self.password = PasswordField("Password")
         self.password.setPlaceholderText("Leave blank to keep the current password" if account else "At least 10 characters")
         self.email = _line("Recovery email")
         self.email.setMaxLength(254)
@@ -518,7 +484,10 @@ class CollaborationPane(QWidget):
             form.addRow("Fingerprint", fingerprint_row)
             layout.addLayout(form)
             self._update_host()
-        explanation = text_label("Admins manage workspace settings and accounts. Editors can change work and files. Viewers have read access.", "muted")
+        explanation = text_label(
+            "Saved individual roles apply when group restrictions are off. "
+            "Admins manage settings and accounts, editors change work and files, and viewers can read. "
+            "For group permissions, use Superuser → Workspaces → Group access → Preview access.", "muted")
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
         self.accounts = QListWidget()

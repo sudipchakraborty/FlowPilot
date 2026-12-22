@@ -179,11 +179,13 @@ class AdministrationTests(unittest.TestCase):
                                    forget=lambda path, login: forgotten.append((path, login)))
         service.transfer_workspace(self.workspace(other), self.user("sam"))
         service.reset_password(self.user("sam"), "replacement password")
-        self.assertCountEqual(forgotten, [(self.home, "sam"), (child, "sam"), (other, "sam.2")])
+        self.assertEqual(forgotten, [(self.home, "sam")])
         self.assertEqual(self.library.accounts(other).authenticate("sam", "team account").username, "sam")
         for path in (self.home, child, other):
             self.assertNotIn("replacement password", account_file(path).read_text(encoding="utf-8"))
-        self.assertEqual(self.library.accounts(other).authenticate("sam.2", "replacement password").role, "admin")
+        with self.assertRaises(WorkspaceError):
+            self.library.accounts(other).authenticate("sam.2", "replacement password")
+        self.assertEqual(self.library.accounts(other).authenticate("sam.2", "another password").role, "admin")
 
     def test_nested_projects_have_complete_counts_and_can_move_independently(self):
         sample = seed_data()

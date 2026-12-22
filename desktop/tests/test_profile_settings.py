@@ -5,6 +5,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, Qt, QTimer
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
 
 from flowpilot_desktop.core import WorkspaceError
 from flowpilot_desktop.desktop_workspaces import DesktopWorkspaces, LocalServices
+from flowpilot_desktop.dialogs import WorkspaceSettingsDialog
 from flowpilot_desktop.notifications import NotificationService
 from flowpilot_desktop.profile_controls import profile_png
 from flowpilot_desktop.profile_dialog import ProfileDialog
@@ -57,11 +59,32 @@ class ProfileSettingsTest(unittest.TestCase):
         )
         self.addCleanup(self.close_window)
 
-    def activate(self, account):
+    def activate(self, account, *, remembered=None):
         with patch.object(NotificationService, "start"):
-            self.desktop._activate(self.local.session(account), self.local)
+            self.desktop._activate(self.local.session(account), self.local, remembered=remembered)
         self.app.processEvents()
         return self.desktop.window
+
+    def test_private_password_prompt_verifies_login_without_exposing_any_profile(self):
+        self.accounts.save_profile(self.owner, display_name="Private name", email="me@example.org",
+                                   current_password="original password")
+        dialog = ProfileDialog.for_login(self.accounts, "owner", "Workspace A")
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.app.processEvents()
+        self.assertIn("Workspace A", dialog.password_scope.text())
+        self.assertFalse(dialog.change_password.isVisible())
+        self.assertEqual({f.accessibleName() for f in dialog.findChildren(QLineEdit) if f.isVisible()},
+                         {"Current password", "New password", "Confirm new password"})
+        dialog.current.setText("incorrect password")
+        dialog.password.setText("workspace password")
+        dialog.confirm.setText("workspace password")
+        self.submit(dialog, success=False)
+        dialog.current.setText("original password")
+        self.submit(dialog)
+        self.assertFalse(dialog.current.text() or dialog.password.text() or dialog.confirm.text())
+        updated = self.accounts.authenticate("owner", "workspace password")
+        self.assertEqual((updated.display_name, updated.email), ("Private name", "me@example.org"))
 
     def close_window(self):
         if self.desktop.window:
@@ -69,13 +92,13 @@ class ProfileSettingsTest(unittest.TestCase):
         self.desktop._resources.close()
         self.app.processEvents()
 
-    def open_settings(self, control, interact):
+    def open_settings(self, control, interact, *, expected=ProfileDialog):
         failures = []
 
         def check():
             dialog = self.app.activeModalWidget()
             try:
-                self.assertIsInstance(dialog, ProfileDialog)
+                self.assertIsInstance(dialog, expected)
                 interact(dialog)
             except Exception as error:
                 failures.append(error)
@@ -228,15 +251,18 @@ class ProfileSettingsTest(unittest.TestCase):
         self.assertGreater(picture.pixelColor(27, 15).red(), 240)
 
     def test_current_password_confirmation_and_remembered_account(self):
-        window = self.activate(self.owner)
         self.vault.save(self.local.scope, "owner", "original password")
         self.vault.save("unrelated", "owner", "other password")
+        window = self.activate(self.owner, remembered=True)
 
         def change(dialog):
             self.assertTrue(dialog.current.isHidden())
             dialog.email.setText("owner@example.com")
             self.assertTrue(dialog.current.isVisible())
             dialog.change_password.click()
+            self.assertTrue(dialog.password_scope.isVisible())
+            self.assertIn("Example", dialog.password_scope.text())
+            self.assertIn("only", dialog.password_scope.text().lower())
             self.assertEqual(dialog.password.echoMode(), QLineEdit.EchoMode.Password)
             dialog.password.setText("replacement password")
             dialog.current.setText("wrong password")
@@ -277,7 +303,39 @@ class ProfileSettingsTest(unittest.TestCase):
         self.open_settings(window.avatar_button, change)
         self.assertEqual(self.vault.load(self.local.scope), ("another", "different password"))
 
-    def test_password_rotated_from_child_refreshes_only_existing_linked_sign_ins(self):
+    def test_workspace_settings_opens_password_fields_for_the_saved_workspace(self):
+        window = self.activate(self.owner)
+
+        def inspect(profile):
+            self.assertTrue(profile.change_password.isChecked())
+            self.assertTrue(profile.current.isVisible())
+            self.assertIs(profile.focusWidget(), profile.current)
+            self.assertIn("Example", profile.password_scope.text())
+            self.assertNotIn("Pending rename", profile.password_scope.text())
+
+        def change(profile):
+            inspect(profile)
+            profile.current.setText("original password")
+            profile.password.setText("replacement password")
+            profile.confirm.setText(profile.password.text())
+            self.submit(profile)
+
+        def settings(dialog):
+            self.assertTrue(dialog.change_password.isVisible())
+            self.assertEqual(dialog.change_password.text(), "Change password…")
+            dialog.name.setText("Pending rename")
+            self.open_settings(dialog.change_password, inspect)
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(dialog.name.text(), "Pending rename")
+            dialog.name.setText("Example")
+            self.open_settings(dialog.change_password, change)
+            self.assertFalse(dialog.isVisible())
+
+        self.open_settings(window.sidebar.settings_button, settings, expected=WorkspaceSettingsDialog)
+        self.assertEqual(window.snapshot["workspace"]["name"], "Example")
+        self.accounts.authenticate("owner", "replacement password")
+
+    def test_changing_a_linked_password_hides_other_workspaces_and_drops_library_access(self):
         self.local.repository.read()
         path, account = self.desktop.library.create_for("Private", self.home, self.owner)
         other, _ = self.desktop.library.create("Other", "owner", "different password")
@@ -287,15 +345,72 @@ class ProfileSettingsTest(unittest.TestCase):
         local = self.desktop._services(path)
         with patch.object(NotificationService, "start"):
             self.desktop._activate(local.session(account), local)
+        window = self.desktop.window
+        picker = window.sidebar.workspace_list
+        self.assertEqual(picker.count(), 2)
+        self.assertTrue(window.workspace_menu.superuser_action.isEnabled())
+
+        # Simulate a slow poll that read the grants just before the password changed.
+        old_choices = self.desktop.workspace_choices()
+        release, finished = Event(), Event()
+        self.addCleanup(release.set)
+
+        def delayed_choices():
+            release.wait(5)
+            finished.set()
+            return old_choices
+
+        window._choices_job.start(delayed_choices)
 
         def change(dialog):
             dialog.change_password.click()
+            self.assertIn("Private", dialog.password_scope.text())
             dialog.current.setText("original password")
             dialog.password.setText("changed password")
             dialog.confirm.setText("changed password")
             self.submit(dialog)
 
-        self.open_settings(self.desktop.window.profile_button, change)
-        self.assertEqual(self.vault.load(self.local.scope), ("owner", "changed password"))
+        self.open_settings(window.profile_button, change)
+        self.assertEqual(picker.count(), 1)
+        self.assertEqual(picker.currentItem().text(), "Private")
+        self.assertIsNone(window.workspace_menu.superuser_action)
+        self.assertIsNone(window._superuser)
+        self.assertIsNone(window._owner_mail_settings)
+        release.set()
+        self.assertTrue(finished.wait(2))
+        QTest.qWait(50)
+        self.assertEqual(picker.count(), 1)
+        self.assertFalse(window._session_invalid)
+        menu = window.workspace_menu._active_menu
+        menu.aboutToShow.emit()
+        self.assertEqual([item.text() for item in menu.actions()], ["Private"])
+        self.assertEqual(self.vault.load(self.local.scope), ("owner", "original password"))
         self.assertIsNone(self.vault.load(local.scope))
         self.assertEqual(self.vault.load(independent.scope), ("owner", "different password"))
+
+    def test_changing_the_original_password_keeps_its_superuser_and_the_child_login(self):
+        self.local.repository.read()
+        path, _ = self.desktop.library.create_for("Private", self.home, self.owner)
+        child = self.desktop._services(path)
+        local = self.desktop._services(self.home)
+        self.vault.save(child.scope, "owner", "original password")
+        self.vault.save(local.scope, "owner", "original password")
+        with patch.object(NotificationService, "start"):
+            self.desktop._activate(local.session(self.owner), local, remembered=True)
+        window = self.desktop.window
+
+        def change(dialog):
+            dialog.change_password.click()
+            dialog.current.setText("original password")
+            dialog.password.setText("replacement password")
+            dialog.confirm.setText("replacement password")
+            self.submit(dialog)
+
+        self.open_settings(window.avatar_button, change)
+        picker = window.sidebar.workspace_list
+        self.assertEqual(picker.count(), 1)
+        self.assertEqual(picker.currentItem().text(), "Example")
+        self.assertTrue(window.workspace_menu.superuser_action.isEnabled())
+        self.assertEqual(self.vault.load(local.scope), ("owner", "replacement password"))
+        self.assertEqual(self.vault.load(child.scope), ("owner", "original password"))
+        child.accounts.authenticate("owner", "original password")

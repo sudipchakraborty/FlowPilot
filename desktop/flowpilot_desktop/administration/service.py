@@ -3,6 +3,8 @@
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
+from hashlib import sha256
+from secrets import token_hex
 
 from ..collaboration.accounts import (
     ROLES, OwnerLink, _identity, _invalidate_code, _password, _recovery_email, _username,
@@ -11,7 +13,8 @@ from ..collaboration.accounts import (
 from ..collaboration.profile import display_name_text
 from ..core import JsonWorkspaceRepository, WorkspaceError
 from ..core.repository import _read_json
-from .models import Directory, Project, User, Workspace
+from .models import Directory, Permission, Project, User, Workspace
+from .groups import GroupAdministration
 from .project_move import check_project, move_project
 
 
@@ -30,7 +33,8 @@ def _original_admin(library, current, actor):
 def _grant(records, owner: OwnerLink):
     """! Pick a unique local login without replacing an unrelated same-name account."""
     login = owner.username
-    grant = {"role": "admin", "ownerWorkspace": owner.workspace, "identity": owner.identity}
+    grant = {"role": "admin", "ownerWorkspace": owner.workspace, "identity": owner.identity,
+             "accessStamp": token_hex(16)}
     number = 1
     while login in records:
         number += 1
@@ -39,6 +43,19 @@ def _grant(records, owner: OwnerLink):
         grant["ownerUsername"] = owner.username
     records[login] = grant
     return login
+
+
+def _permissions(workspace, data):
+    """! Bind each checkbox to this workspace and its current permission generation."""
+    if data.owner(workspace.key) != workspace.owner:
+        raise _stale()
+    rows = []
+    for login, record in sorted(data.records.items()):
+        protected = login in (data.local_owner, data.library_admin) or "ownerWorkspace" in record
+        key = "\0".join((workspace.key, login, _identity(record), record.get("accessStamp", "")))
+        rows.append(Permission(login, record["role"], record.get("enabled", True), protected,
+                               sha256(key.encode()).hexdigest()))
+    return tuple(rows)
 
 
 def _user_record(data, key):
@@ -72,7 +89,7 @@ def _projects(items):
                  for item in items if item["kind"] == "project")
 
 
-class SuperuserService:
+class SuperuserService(GroupAdministration):
     """! Administer a single library from a freshly verified local session.
 
     @param library WorkspaceLibrary that defines the allowed paths and account stores.
@@ -98,7 +115,7 @@ class SuperuserService:
             original = _original_admin(library, current, actor)
             store = library.accounts(library.home)
             with store._locked_data() as data:
-                return store._validated(data.records, original).username == data.library_admin
+                return store._validated(data, original).username == data.library_admin
         except (OSError, WorkspaceError):
             return False
 
@@ -112,7 +129,7 @@ class SuperuserService:
                 data = guards.enter_context(store._locked_data())
                 stores[key] = store, data
                 if key == "":
-                    live = store._validated(data.records, self.admin)
+                    live = store._validated(data, self.admin)
                     if live.username != data.library_admin or live.role != "admin":
                         raise WorkspaceError("Only the original library administrator can use Superuser.", status=403)
             yield stores
@@ -128,14 +145,16 @@ class SuperuserService:
                 # lock while holding an account lock. The writer verifies revisions.
                 snapshot = _read_json(path)
                 projects = _projects(snapshot["items"])
-                workspaces.append(Workspace(key, name, data.owner(key), snapshot["revision"], projects))
+                workspaces.append(Workspace(key, name, data.owner(key), snapshot["revision"], projects,
+                                            data.policy.grants))
                 for login, record in data.records.items():
                     if "ownerWorkspace" not in record:
                         users.append(User(OwnerLink(key, login, _identity(record)), name, record["role"],
                                           record.get("displayName", ""), record.get("email", ""),
                                           not key and login == data.library_admin, 0))
+            groups = self._ordered_groups(stores[""][1])
         counts = Counter(workspace.owner for workspace in workspaces)
-        return Directory(tuple(replace(user, owned=counts[user.key]) for user in users), tuple(workspaces))
+        return Directory(tuple(replace(user, owned=counts[user.key]) for user in users), tuple(workspaces), groups)
 
     def create_user(self, workspace: Workspace, username, role, display_name, email, password):
         """! Create a named account without allowing an accidental reset of an existing login."""
@@ -178,20 +197,15 @@ class SuperuserService:
                 self.forget_failed = True
 
     def reset_password(self, user: User, password):
-        """! Reset the original password, revoking current sessions and recovery codes."""
+        """! Rotate just the selected original login, keeping linked workspaces independent."""
         key = user.key
         with self._locked(key.workspace) as stores:
             store, data = stores[key.workspace]
             old = _user_record(data, key)
-            affected = [(self.library.source_path(key.workspace), key.username)]
-            for path, _ in self.library.choices(self.library.home):
-                login, link = self.library.accounts(path).linked_owner()
-                if link == key:
-                    affected.append((path, login))
+            old = store._before_password_change(key.username, old)
             data.records[key.username] = store._changed_record(old["role"], _password(password), old)
             store._write(data)
-        for path, login in affected:
-            self._clear_saved(path, login)
+        self._clear_saved(self.library.source_path(key.workspace), key.username)
 
     def delete_user(self, user: User):
         """! Remove one original account only after verifying it no longer owns workspaces."""
@@ -209,8 +223,47 @@ class SuperuserService:
             store._write(data)
         self._clear_saved(self.library.source_path(key.workspace), key.username)
 
-    def transfer_workspace(self, workspace: Workspace, recipient: User):
-        """! Replace a single owner grant atomically. Existing local logins remain independent."""
+    def permissions(self, workspace: Workspace) -> tuple[Permission, ...]:
+        """! List only the selected workspace's logins, including the protected owner."""
+        with self._locked(workspace.key) as stores:
+            return _permissions(workspace, stores[workspace.key][1])
+
+    def set_permissions(self, workspace: Workspace, original: tuple[Permission, ...], enabled: set[str]):
+        """! Save a complete selection atomically, rejecting changed or recycled logins.
+
+        @param original Rows displayed when editing began, including protected users.
+        @param enabled All checked usernames, including the owner and library founder.
+        """
+        revoked = []
+        with self._locked(workspace.key) as stores:
+            store, data = stores[workspace.key]
+            rows = _permissions(workspace, data)
+            if rows != original:
+                raise _stale()
+            if not isinstance(enabled, (set, frozenset)) or not enabled <= {row.login for row in rows}:
+                raise WorkspaceError("Select logins from this workspace.")
+            if any(row.protected and row.login not in enabled for row in rows):
+                raise WorkspaceError("Keep access for the workspace owner and library administrator.")
+            changed = False
+            for row in rows:
+                allowed = row.login in enabled
+                if row.enabled != allowed:
+                    store._set_local_access(data.records[row.login], allowed)
+                    changed = True
+                    if not allowed:
+                        revoked.append(row.login)
+            if changed:
+                store._administrator_remains(data.records)
+                store._write(data)
+        for login in revoked:
+            self._clear_saved(self.library.source_path(workspace.key), login)
+
+    def transfer_workspace(self, workspace: Workspace, recipient: User, *, revoke_previous=False):
+        """! Replace one owner grant and optionally withdraw the previous local owner's permission.
+
+        @param revoke_previous Disable the outgoing local owner in this workspace only.
+            The library administrator always retains access to the home workspace.
+        """
         key, target = workspace.key, recipient.key
         with self._locked(key, target.workspace) as stores:
             store, data = stores[key]
@@ -223,8 +276,12 @@ class SuperuserService:
             old_login = next((n for n, r in data.records.items() if "ownerWorkspace" in r), None)
             if old_login:
                 del data.records[old_login]
+            elif revoke_previous and data.local_owner and data.local_owner != data.library_admin:
+                old_login = data.local_owner
+                store._set_local_access(data.records[old_login], False)
             if key == target.workspace:
                 data.local_owner = target.username
+                store._set_local_access(record, True)
                 if record["role"] != "admin":
                     data.records[target.username] = store._changed_record("admin", None, record)
                 login = target.username

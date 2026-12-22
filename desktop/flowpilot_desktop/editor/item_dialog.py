@@ -26,17 +26,19 @@ class ItemDialog(QDialog):
     """Create a work item or edit an existing item's fields, children, and comments."""
 
     def __init__(self, snapshot, dispatch, *, item_id=None, defaults=None, fixed_parent_id=None,
-                 attachment_service=None, protected_paths=(), can_edit=True, parent=None):
+                 attachment_service=None, protected_paths=(), can_edit=True, can_copy=True, parent=None):
         """Accept a workspace snapshot and synchronous action callback.
 
         @param fixed_parent_id When creating a child, save it under this work item.
         @param attachment_service Optional local or remote item attachment store.
         @param can_edit Whether the session can modify items and attachments.
+        @param can_copy Whether the session can copy saved notes to the clipboard.
         """
         super().__init__(parent)
         self.snapshot = snapshot
         self._dispatch = dispatch
         self._can_edit = can_edit
+        self._can_copy = can_copy
         self._item_id = item_id
         self._baseline = {}
         self._loading = False
@@ -138,7 +140,8 @@ class ItemDialog(QDialog):
         return tab
 
     def _make_comments_tab(self):
-        self.notes = ItemNotes(lambda: self.snapshot['items'], self._write_action if self._can_edit else None)
+        self.notes = ItemNotes(lambda: self.snapshot['items'], self._write_action if self._can_edit else None,
+                               can_copy=self._can_copy)
         self.comments = self.notes.history
         self.comment = self.notes.composer.editor
         self.post_button = self.notes.composer.post

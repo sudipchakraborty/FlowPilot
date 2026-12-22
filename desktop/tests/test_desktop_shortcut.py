@@ -117,6 +117,20 @@ class DesktopShortcutTests(unittest.TestCase):
         self.powershell(r"& .\Run-Desktop.ps1 -Console")
         self.assertEqual(self.link.stat().st_mtime_ns, previous)
 
+    def test_standard_installer_link_can_switch_to_source_with_its_default_library(self):
+        home = Path(self.env["LOCALAPPDATA"]) / "FlowPilot/data/desktop-workspace.json"
+        home.parent.mkdir(parents=True)
+        home.write_text('{"home":1}')
+        self.env["TEST_HOME"] = str(home)
+        args = self.powershell(r"""
+            New-InstallerLink -arguments ''
+            & .\Run-Desktop.ps1 -DesktopShortcut -PrepareOnly -Library $env:TEST_HOME
+            $shell.CreateShortcut($shortcut).Arguments
+        """)
+        self.assertIn(str(self.launcher), args)
+        self.assertIn(str(home), args)
+        self.assertEqual(home.read_text(), '{"home":1}')
+
     def test_other_library_or_unrelated_app_is_never_replaced(self):
         for exe, args in [(self.exe, '--library "other.json"'), (Path(sys.executable), "")]:
             with self.subTest(exe=exe):

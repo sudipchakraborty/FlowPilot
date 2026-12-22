@@ -55,8 +55,15 @@ class LocalWorkspace:
 
     def read(self):
         """! Load the current workspace snapshot after checking the session."""
-        authorize(self.account.role, "read")
-        return self._repository.read()
+        role = self.account.role
+        authorize(role, "read")
+        snapshot = self._repository.read()
+        if role == "view":
+            # Never send host filesystem paths to a screen-only local or LAN session.
+            items = [{key: value for key, value in item.items() if key != "documentLinks"}
+                     if "documentLinks" in item else item for item in snapshot["items"]]
+            return {**snapshot, "items": items}
+        return snapshot
 
     def apply_action(self, action: dict, expected_revision: int):
         """! Authorize and execute an operation against one committed revision."""

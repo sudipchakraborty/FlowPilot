@@ -5,13 +5,14 @@ import os
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, QStandardPaths, Qt, QTimer, Slot
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMessageBox,
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .background import BackgroundJob
+from .collaboration.accounts import authorize, permits
 from .controls import FilterBar, ToolbarCaption, WorkspaceActivity, WorkspaceSidebar, WorkspaceSummary, button, text_label
 from .core import JsonWorkspaceRepository, RevisionConflict, WorkspaceError, apply_action
 from .core.transfer import create_workspace_backup, export_workspace, read_workspace_export
@@ -36,6 +37,7 @@ from .workspace_transfer import WorkspaceTransfer
 
 _PREFERENCES_KEY = "desktopPreferences"
 _WORKSPACE_FILES = "FlowPilot workspace (*.json)"
+_ROLE_LABELS = {"view": "View only", "viewer": "Viewer (Read)", "editor": "Editor (Write)", "admin": "Admin"}
 
 
 class WorkspaceWindow(QMainWindow):
@@ -45,20 +47,21 @@ class WorkspaceWindow(QMainWindow):
     @param icon The optional application logo.
     @param settings Optional QSettings scoped to this workspace.
     @param protected_paths Additional project files that exports cannot replace.
-    @param switch_workspace Optional callback opening the workspace picker.
+    @param switch_workspace Optional callback for signing in with different credentials.
     @param sign_out Optional callback ending the current session and reopening sign-in.
     @param workspace_actions Optional provider of create_workspace, workspace_choices and make_active.
     @param on_password_changed Optional handler for a saved sign-in at this destination.
     @param owner_mail_settings Optional provider of the linked account's original email settings.
     @param initial_theme Appearance for a new workspace without saved preferences.
-    @param superuser Optional local library administration command.
+    @param superuser Optional local library command accepting workspaces=True to open access controls.
     @param initial_snapshot Workspace already read by the startup worker, when available.
+    @param document_account Stable opaque identity for this account's local folder choices.
     """
 
     def __init__(self, repository, *, icon=None, settings=None, protected_paths=(), notifications=None,
                  connection_settings=None, connection_label=None, switch_workspace=None, sign_out=None, workspace_actions=None,
                  sync_ms=0, on_password_changed=None, owner_mail_settings=None, initial_theme="system",
-                 superuser=None, initial_snapshot=None, parent=None):
+                 superuser=None, initial_snapshot=None, document_account=None, parent=None):
         super().__init__(parent)
         self.repository = repository
         self.snapshot = repository.read() if initial_snapshot is None else initial_snapshot
@@ -70,8 +73,8 @@ class WorkspaceWindow(QMainWindow):
         self.project_sync = None
         self._close_progress = None
         self.notifications = notifications
-        self.attachments = getattr(repository, "attachments", None)
-        if self.attachments is None and isinstance(repository, JsonWorkspaceRepository):
+        self.attachments = getattr(repository, "attachments", None) if self._can_open_files else None
+        if self._can_open_files and self.attachments is None and isinstance(repository, JsonWorkspaceRepository):
             from .git_sync.snapshot import LocalAttachments
             self.attachments = LocalAttachments(repository)
         self._connection_settings = connection_settings
@@ -80,7 +83,14 @@ class WorkspaceWindow(QMainWindow):
         self._sign_out = sign_out
         self._connection_problem = ""
         self.settings = settings
-        self.mailing_list = MailingList(settings, account_id=getattr(self._signed_account, "username", ""))
+        username = getattr(self._signed_account, "username", "")
+        self._document_account = document_account or username
+        # Group aliases may be reassigned. Keep recipients on the stable identity
+        # and preserve existing lists for accounts that use permanent logins.
+        if getattr(self._signed_account, "is_group_alias", False):
+            self.mailing_list = MailingList(settings if document_account else None, account_id=f"group:{document_account}")
+        else:
+            self.mailing_list = MailingList(settings, account_id=username)
         self.workspace_path = getattr(repository, "data_path", None)
         seed_path = getattr(repository, "seed_path", None)
         if self.workspace_path is not None:
@@ -102,6 +112,7 @@ class WorkspaceWindow(QMainWindow):
         self._build_menus(workspace_actions)
         self._restore_preferences(self._saved_preferences or {"theme": initial_theme})
         self._sync_timer = QTimer(self)
+        self._choices_timer = QTimer(self)
         if sync_ms:
             self._sync_job = BackgroundJob(self)
             self._sync_job.finished.connect(self._accept_sync)
@@ -117,6 +128,16 @@ class WorkspaceWindow(QMainWindow):
     @property
     def _can_edit(self):
         return self._role in ("admin", "editor")
+
+    @property
+    def _can_export(self):
+        """! Keep screen-only access separate from exporting or copying workspace data."""
+        return not self._session_invalid and permits(self._role, "export")
+
+    @property
+    def _can_open_files(self):
+        """! Apply one policy to stored copies, external shortcuts and item attachments."""
+        return not self._session_invalid and permits(self._role, "attachmentDownload")
 
     @property
     def _can_import(self):
@@ -229,9 +250,12 @@ class WorkspaceWindow(QMainWindow):
 
         self.work_surface = QStackedWidget()
         self.views = WorkspaceViews(items=lambda: self.snapshot["items"],
+                                    can_export=self._can_export, can_open_files=self._can_open_files,
                                     write_progress=self._write_progress if self._can_edit else None,
                                     attachment_service=self.attachments, reload_documents=self.reload,
                                     write_documents=self.dispatch if self._can_edit else None,
+                                    document_settings=self._document_settings(), document_account=self._document_account,
+                                    document_access=lambda: self._can_edit and self._close_progress is None,
                                     protected_paths=self._protected_paths)
         self.views.item_open_requested.connect(self.open_item)
         self.views.move_dialog_requested.connect(self.open_move)
@@ -259,6 +283,12 @@ class WorkspaceWindow(QMainWindow):
             model=os.environ.get("FLOWPILOT_OLLAMA_MODEL", "").strip(),
         )
         main_layout.addWidget(self.tools)
+
+    def _document_settings(self):
+        """! Persist folder permissions only with a stable account on the current LAN host."""
+        if getattr(self.repository, "is_remote", False) and not getattr(self.repository, "document_scope", None):
+            return None
+        return self.settings
 
     def _first_project_panel(self):
         panel = QFrame()
@@ -300,8 +330,8 @@ class WorkspaceWindow(QMainWindow):
         if workspace_actions is not None:
             if not getattr(self.repository, "is_remote", False):
                 commands["create_workspace"] = workspace_actions.create_workspace
-            commands.update(workspace_choices=workspace_actions.workspace_choices,
-                            make_active=workspace_actions.make_active)
+                commands.update(workspace_choices=workspace_actions.workspace_choices,
+                                make_active=workspace_actions.make_active)
             if hasattr(workspace_actions, "activate_import"):
                 self._transfer = WorkspaceTransfer(
                     self, workspace_actions.library, workspace_actions.activate_import, workspace_actions._can_leave,
@@ -379,7 +409,7 @@ class WorkspaceWindow(QMainWindow):
         self.workspace_menu.update_selection(
             preferences["view"], self.theme, project_selected=self.project_id is not None,
             can_edit=self._can_edit, can_admin=self._role == "admin", can_import=self._can_import,
-            can_read=not self._session_invalid,
+            can_read=not self._session_invalid, can_export=self._can_export,
         )
         if self.settings is not None and preferences != self._saved_preferences:
             self.settings.setValue(_PREFERENCES_KEY, json.dumps(preferences))
@@ -413,13 +443,16 @@ class WorkspaceWindow(QMainWindow):
         label = self._connection_label() if self._connection_label is not None else ""
         account = self._signed_account
         name = getattr(account, "display_name", "") or getattr(account, "username", "")
-        user = f"{name} · {account.role.title()}" if account is not None else ""
+        role = _ROLE_LABELS.get(account.role, account.role.title()) if account is not None else ""
+        user = f"{name} · {role}" if account is not None else ""
         summary = " · ".join(filter(None, (self._connection_problem or label, user)))
         self.connection_badge.set_caption(summary, self._connection_problem or user)
         self.connection_badge.setVisible(bool(summary))
 
     def refresh(self):
         """Render the current snapshot, preserving view and filter selection."""
+        if self._session_invalid:
+            return
         snapshot = self.snapshot
         workspace_name = snapshot["workspace"]["name"]
         self.setWindowTitle(f"FlowPilot — {workspace_name}")
@@ -550,7 +583,8 @@ class WorkspaceWindow(QMainWindow):
         try:
             self.snapshot = self.repository.read()
         except (OSError, ValueError, WorkspaceError) as error:
-            QMessageBox.warning(self, "Unable to reload workspace", str(error))
+            if not self._end_revoked_session(error):
+                QMessageBox.warning(self, "Unable to reload workspace", str(error))
         else:
             self._connection_problem = ""
             self.refresh()
@@ -563,21 +597,81 @@ class WorkspaceWindow(QMainWindow):
         else:
             self._sync_job.start(self.repository.read)
 
-    def _accept_sync(self, snapshot, error):
-        if self._close_progress is not None:
+    def watch_workspace_choices(self, initial, read_choices, activate):
+        """! Refresh the sidebar when a grant changes without a project revision.
+
+        @param initial Authorized entries already loaded at startup.
+        @param read_choices Background callback revalidating the current session.
+        @param activate Command that checks access again before switching.
+        """
+        self._last_choices = None
+        self._activate_choice = activate
+        self._read_choices = read_choices
+        self._choices_job = self._new_choices_job()
+        self._choices_timer.timeout.connect(lambda: self._choices_job.start(self._read_choices))
+        self._choices_timer.start(2500)
+        self.show_workspace_choices(initial)
+
+    def _new_choices_job(self):
+        """! Bind each series of grant checks to the sign-in that requested it."""
+        job = BackgroundJob(self)
+        job.finished.connect(self._accept_choices)
+        return job
+
+    @Slot(object, object)
+    def _accept_choices(self, choices, error):
+        """! Ignore late results, including authorization failures for an old password."""
+        if self.sender() is self._choices_job:
+            self.show_workspace_choices(choices, error)
+
+    @Slot(object, object)
+    def show_workspace_choices(self, choices, error=None):
+        """! Apply a fresh grant list on the GUI thread without resetting unchanged selections."""
+        if self._session_invalid or not self._choices_timer.isActive():
             return
         if error is not None:
-            revoked = getattr(error, "status", None) == 401
-            self._connection_problem = "Sign in again" if revoked else "Connection interrupted"
-            if revoked and not self._session_invalid:
-                self._session_invalid = True
-                self._sync_timer.stop()
-                self.shell_pages.setCurrentWidget(self.signed_out_page)
-                self._sync_menu_preferences()
-                for dialog in reversed(self.findChildren(QDialog)):
-                    if dialog.isVisible():
-                        dialog.done(QDialog.DialogCode.Rejected)
-            self._refresh_connection()
+            if getattr(error, "status", None) == 401:
+                self._accept_sync(None, error)
+                return
+            choices = []
+        if self._last_choices != choices:
+            self._last_choices = choices
+            self.sidebar.set_workspaces(choices, self._activate_choice, self.workspace_menu.create_workspace_action.trigger)
+
+    def _end_revoked_session(self, error):
+        """! Close an invalid session on the first failed permission check, including manual reloads."""
+        if getattr(error, "status", None) != 401 and getattr(error, "code", None) != "invalid_accounts":
+            return False
+        if self._session_invalid:
+            return True
+        self._session_invalid = True
+        self._connection_problem = "Sign in again"
+        self._sync_timer.stop()
+        self._choices_timer.stop()
+        self.views.setEnabled(False)
+        self.views.set_project(None)
+        self.shell_pages.setCurrentWidget(self.signed_out_page)
+        self.setWindowTitle("FlowPilot — Sign in again")
+        self.sidebar.set_workspaces([], None, None)
+        self.statusBar().clearMessage()
+        if self.project_sync:
+            self.project_sync.revoke()
+        if self.notifications is not None:
+            self.notifications.stop()
+        self._sync_menu_preferences()
+        for dialog in reversed(self.findChildren(QDialog)):
+            if dialog.isVisible():
+                dialog.done(QDialog.DialogCode.Rejected)
+        self._refresh_connection()
+        return True
+
+    def _accept_sync(self, snapshot, error):
+        if self._close_progress is not None or self._session_invalid:
+            return
+        if error is not None:
+            if not self._end_revoked_session(error):
+                self._connection_problem = "Connection interrupted"
+                self._refresh_connection()
             return
         self._connection_problem = ""
         if snapshot is not None and snapshot["revision"] > self.snapshot["revision"]:
@@ -604,6 +698,7 @@ class WorkspaceWindow(QMainWindow):
     def closeEvent(self, event):
         """Keep the event loop available for progress until the final comparison finishes."""
         self._sync_timer.stop()
+        self._choices_timer.stop()
         if self.project_sync is not None and self.project_sync.begin_close():
             event.ignore()
             if self._close_progress is None:
@@ -635,12 +730,12 @@ class WorkspaceWindow(QMainWindow):
 
     def export_configuration(self):
         """! Save a portable copy of the current workspace and its display preferences."""
-        if self._session_invalid:
+        if not self._can_export:
             return
         filename, _ = QFileDialog.getSaveFileName(
             self, "Export FlowPilot workspace", "FlowPilot-workspace.json", _WORKSPACE_FILES,
         )
-        if not filename:
+        if not filename or not self._can_export:
             return
         try:
             path = Path(filename).resolve()
@@ -648,7 +743,8 @@ class WorkspaceWindow(QMainWindow):
                 raise ValueError("Choose a separate export file to keep FlowPilot's workspace data and seed intact.")
             export_workspace(path, self.repository.read(), self._preferences())
         except (OSError, RuntimeError, ValueError, WorkspaceError) as error:
-            self._show_message("Unable to export workspace", str(error), QMessageBox.Icon.Warning)
+            if not self._end_revoked_session(error):
+                self._show_message("Unable to export workspace", str(error), QMessageBox.Icon.Warning)
         else:
             self.statusBar().showMessage(f"Workspace exported to {path}", 8000)
 
@@ -729,9 +825,13 @@ class WorkspaceWindow(QMainWindow):
     def _show_help(self):
         self._show_message(
             "FlowPilot quick start",
-            "Select + next to Workspaces to create one under your local account. "
-            "Click a workspace name to switch instantly. Use Switch workspace for another account or LAN host.\n\n"
-            "Select the gear at the bottom left or your picture at the top right to edit your profile.\n\n"
+            "Select + next to Workspaces to create one. Choose Use a separate workspace password "
+            "for an independent login. Click a listed workspace to switch instantly.\n\n"
+            "Select the gear at the bottom left or your picture at the top right to edit your profile. "
+            "Changing your password affects only the open workspace. Administrators can also use "
+            "Workspace settings → General → Change password.\n\n"
+            "Choose Switch workspace and enter your username and password. The sidebar shows the workspaces "
+            "available to that sign-in. For a network host, choose Join via LAN.\n\n"
             "Use File → Export workspace to copy the active workspace and File → Import workspace to open a separate copy.\n\n"
             "Choose Projects in the sidebar. Use the arrow to show children and + to add one. "
             "Double-click a project to open its work. Use Create project to start a new project.\n\n"
@@ -740,10 +840,13 @@ class WorkspaceWindow(QMainWindow):
             "Set dates and scheduling details from the item editor. Press Ctrl+K to search.\n\n"
             "Save project updates in Progress Info. Export a PDF or use Send to choose an address "
             "from Edit → Mailing List. Choose GitHub to fetch and add selected comments.\n\n"
-            "In Documents, use Upload to link external files. Ctrl+A selects all files in the picker. "
-            "Click a name to open the original. Relink updates its location.\n\n"
+            "In Documents, use Upload to link files or Track folder to add links when files appear. "
+            "FlowPilot checks that folder while the project is open and when you reopen it. "
+            "Read or higher is required to see linked paths and open files.\n\n"
             "Open the Command console or Ask Prabha at the bottom.\n\n"
-            "An administrator can share the workspace from Workspace settings → Collaboration.\n\n"
+            "Use Workspace settings → Collaboration to add accounts or share on LAN. "
+            "The library superuser can create groups in Edit → Superuser → Groups. "
+            "In Workspaces → Group access, choose View, Read or Write for each group.\n\n"
             "Choose Support to send a question or report a problem with an optional screenshot.",
         )
 
@@ -773,10 +876,20 @@ class WorkspaceWindow(QMainWindow):
         from .progress_report import export_progress
 
         project = self._current_progress_project()
-        if project:
-            path = export_progress(self, project, self.repository.read, self._protected_paths)
+        if project and self._can_export:
+            path = export_progress(self, project, self._read_for_report, self._protected_paths)
             if path:
                 self.statusBar().showMessage(f"Progress Info exported to {path}", 8000)
+
+    def _read_for_report(self):
+        """! Recheck the active session after closing a potentially long-lived save dialog."""
+        if not self._can_export:
+            raise WorkspaceError("Sign in again to export this report.", status=401)
+        try:
+            return self.repository.read()
+        except WorkspaceError as error:
+            self._end_revoked_session(error)
+            raise
 
     def _current_progress_project(self):
         if self._session_invalid or self.project_id is None:
@@ -826,6 +939,8 @@ class WorkspaceWindow(QMainWindow):
         self._show_message("About FlowPilot", f"FlowPilot {VERSION}\nA native desktop workspace for planning and tracking projects.")
 
     def _show_workspace_info(self):
+        if self._session_invalid:
+            return
         location = str(self.workspace_path) if self.workspace_path is not None else "Managed by the workspace repository"
         self._show_message(
             "Workspace information",
@@ -838,6 +953,8 @@ class WorkspaceWindow(QMainWindow):
         """Commit an action and return the new snapshot to the calling dialog."""
         if self._session_invalid:
             raise WorkspaceError("Sign in again to continue.", status=401)
+        if self._signed_account is not None:
+            authorize(self._role, action.get("type") if isinstance(action, dict) else None)
         revision = self.snapshot["revision"] if expected_revision is None else expected_revision
         try:
             remote_action = getattr(self.repository, "apply_action", None)
@@ -848,6 +965,9 @@ class WorkspaceWindow(QMainWindow):
             if expected_revision is None:
                 raise ValueError("This workspace changed in another window. Review the latest changes and retry.") from None
             raise ValueError("This workspace changed in another window. Close the dialog and try again.") from None
+        except WorkspaceError as error:
+            self._end_revoked_session(error)
+            raise
         except OSError as error:
             raise ValueError(f"The workspace could not be saved. {error}") from error
         self.snapshot = snapshot
@@ -902,9 +1022,10 @@ class WorkspaceWindow(QMainWindow):
 
     def open_item(self, item_id):
         """Open a work item editor if the item still exists."""
-        if any(item["id"] == item_id for item in self.snapshot["items"]):
+        if not self._session_invalid and any(item["id"] == item_id for item in self.snapshot["items"]):
             ItemDialog(
                 self.snapshot, self._dialog_dispatch(), item_id=item_id, can_edit=self._can_edit,
+                can_copy=self._can_export,
                 attachment_service=self.attachments, protected_paths=self._protected_paths, parent=self,
             ).exec()
 
@@ -950,47 +1071,106 @@ class WorkspaceWindow(QMainWindow):
         self.avatar_button.set_profile(account.display_name or account.username, account.avatar_png)
         self._refresh_connection()
 
-    def open_profile(self):
-        """! Edit the signed-in user independently of workspace administration."""
+    def open_profile(self, *, change_password=False, parent=None):
+        """! Edit the signed-in user independently of workspace administration.
+
+        @param change_password Expand the password fields and focus the current password.
+        @param parent Optional settings dialog that opened the profile.
+        @return True when the password changed, so callers can retire old access controls.
+        """
         if self._session_invalid or self.avatar_button is None:
-            return
+            return False
         try:
             account = self.repository.read_profile()
         except (OSError, ValueError, WorkspaceError) as error:
-            self._show_message("Unable to open profile", str(error), QMessageBox.Icon.Warning)
-            return
+            if not self._end_revoked_session(error):
+                self._show_message("Unable to open profile", str(error), QMessageBox.Icon.Warning)
+            return False
         self._set_profile(account)
-        dialog = ProfileDialog(account, self.repository.save_profile,
-                               on_password_changed=self._password_changed, parent=self)
+        workspace_name = self.snapshot["workspace"]["name"]
+        dialog = ProfileDialog(account, self.repository.save_profile, workspace_name=workspace_name,
+                               on_password_changed=self._password_changed, parent=parent or self)
+        if change_password:
+            dialog.change_password.setChecked(True)
+            dialog.current.setFocus()
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self._set_profile(dialog.account)
-                self.statusBar().showMessage("Profile saved", 3500)
+                if dialog.change_password.isChecked():
+                    self._refresh_password_access()
+                    self.statusBar().showMessage(f"Password changed for “{workspace_name}” only.", 5000)
+                else:
+                    self.statusBar().showMessage("Profile saved", 3500)
                 if dialog.remember_failed:
                     self._show_message("Profile saved", "Windows could not update your saved sign-in. "
                                        "Enter your new password next time.", QMessageBox.Icon.Warning)
+                return dialog.change_password.isChecked()
+            return False
         finally:
             dialog.deleteLater()
 
+    def _refresh_password_access(self):
+        """! Retire previous login controls and revalidate workspace choices after a password change."""
+        if self._choices_timer.isActive():
+            # Hide other names immediately, even if the old poll is still reading the library.
+            self._choices_job.deleteLater()
+            self._choices_job = self._new_choices_job()
+            self.show_workspace_choices([entry for entry in self._last_choices if entry[2]])
+            self.workspace_menu._active_menu.clear()
+            self._choices_job.start(self._read_choices)
+        if getattr(self._signed_account, "separate_login", False):
+            self._owner_mail_settings = None
+            self._superuser = None
+            action = self.workspace_menu.superuser_action
+            if action is not None:
+                action.setEnabled(False)
+                self.workspace_menu.edit_menu.removeAction(action)
+                self.workspace_menu.superuser_action = None
+                action.deleteLater()
+
     def open_settings(self, *, email=False):
-        """Show workspace, workflow and assignee settings."""
+        """! Show workspace settings. Close the editor before a privileged transfer can replace this window."""
         if self._role != "admin":
             return
         tabs = []
+        access = mail = None
+        if self._superuser is not None and not getattr(self.repository, "is_remote", False):
+            from .administration.access import WorkspaceAccessPane
+            access = WorkspaceAccessPane()
+            tabs.append(("Workspace access", access))
         if self.notifications is not None:
             from .notifications import NotificationSettingsPane
-            tabs.append(("Email && notifications", NotificationSettingsPane(
+            mail = NotificationSettingsPane(
                 self.notifications, self.snapshot, authorize=self._require_live_admin,
                 open_owner_recovery=self._open_owner_recovery if self._owner_mail_settings else None,
-            )))
-        if self._connection_settings is not None:
-            tabs.append(("Collaboration", self._connection_settings()))
-        dialog = WorkspaceSettingsDialog(self.snapshot, self._dialog_dispatch(), parent=self, extra_tabs=tabs)
-        if email and self.notifications is not None:
-            dialog.tabs.setCurrentWidget(tabs[0][1])
-        dialog.exec()
+            )
+            tabs.append(("Email && notifications", mail))
+        collaboration = self._connection_settings() if self._connection_settings is not None else None
+        if collaboration is not None:
+            tabs.append(("Collaboration", collaboration))
+
+        def change_password():
+            # A separate login may lose access to Superuser and the original mail relay.
+            if self.open_profile(change_password=True, parent=dialog):
+                dialog.reject()
+
+        dialog = WorkspaceSettingsDialog(
+            self.snapshot, self._dialog_dispatch(), parent=self, extra_tabs=tabs,
+            change_password=change_password if self.avatar_button is not None else None,
+        )
+        if email and mail is not None:
+            dialog.tabs.setCurrentWidget(mail)
+        if access is not None:
+            access.manage.clicked.connect(dialog.accept)
+            if collaboration is not None:
+                access.collaboration.clicked.connect(lambda: dialog.tabs.setCurrentWidget(collaboration))
+            else:
+                access.collaboration.hide()
+        result = dialog.exec()
         dialog.deleteLater()
         self._refresh_connection()
+        if access is not None and result == QDialog.DialogCode.Accepted and self._role == "admin":
+            self._superuser(workspaces=True)
 
     def _open_owner_recovery(self):
         """! Configure the original sign-in's relay without switching the active workspace."""
@@ -1019,6 +1199,8 @@ class WorkspaceWindow(QMainWindow):
             self.repository.authorize_mail_settings()
 
     def _run_command(self, text):
+        if self._session_invalid:
+            return "Sign in again to use the workspace console."
         try:
             result = parse_command(text, self.snapshot)
             if result.open_id:
@@ -1027,6 +1209,8 @@ class WorkspaceWindow(QMainWindow):
             if result.action is None and result.delete_id is None:
                 return result.output
             if not self._can_edit:
+                if self._role == "view":
+                    return "View only access allows browsing workspace data on screen."
                 return "Viewer access allows reading workspace data."
             revision = self.snapshot["revision"]
             action = result.action

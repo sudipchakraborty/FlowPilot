@@ -3,6 +3,18 @@
 from dataclasses import dataclass
 
 from ..collaboration.accounts import OwnerLink
+from ..group_access import AccessGroup, GroupPolicy
+
+
+@dataclass(frozen=True, slots=True)
+class Permission:
+    """! One workspace login and its editable access, with an opaque identity for stale checks."""
+
+    login: str
+    role: str
+    enabled: bool
+    protected: bool
+    identity: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +49,7 @@ class Workspace:
     owner: OwnerLink | None
     revision: int
     projects: tuple[Project, ...]
+    group_grants: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,3 +58,4 @@ class Directory:
 
     users: tuple[User, ...]
     workspaces: tuple[Workspace, ...]
+    groups: tuple[AccessGroup, ...] = ()

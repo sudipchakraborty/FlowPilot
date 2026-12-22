@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from .collaboration.accounts import Account, AccountStore, OwnerLink
+from .collaboration.accounts import Account, AccountStore, OwnerLink, credentials_required
 from .core import WorkspaceError, validate_snapshot
 from .core.json_file import write_json_atomically
 from .core.schema import is_bounded_text
@@ -58,34 +58,75 @@ class WorkspaceLibrary:
             raise WorkspaceError("The selected workspace is outside this library.")
         return AccountStore(
             account_file(path), source_store=lambda key: self.accounts(self.source_path(key)),
-            library_home=path == self.home,
+            library_home=path == self.home, workspace_key=self.identifier(path),
             check_removal=lambda name, identity: self.check_removal(OwnerLink(self.identifier(path), name, identity)),
+            linked_keys=self._linked_keys,
         )
 
+    def _linked_keys(self, principal: OwnerLink):
+        """! Snapshot currently assigned destinations without acquiring nested account locks."""
+        for path in self._paths():
+            key = self.identifier(path)
+            if key != principal.workspace and self.accounts(path).login_for(principal) is not None:
+                yield key
+
+    def authenticate(self, username: str, password: str, *, preferred: Path):
+        """! Authenticate a typed ID inside this library before looking up any project names.
+
+        @param preferred Last local selection, used only to order valid local candidates.
+        @return The matching workspace path and its own live account.
+        """
+        def candidates():
+            paths = sorted(self._paths(), key=lambda path: (path != preferred, self.identifier(path)))
+            for path in paths:
+                try:
+                    yield path, self.accounts(path)
+                except (OSError, WorkspaceError):
+                    continue
+
+        return AccountStore.authenticate_local(candidates(), username, password)
+
+    def has_children(self):
+        """! Check for other local account stores without reading any project names."""
+        return any(path != self.home for path in self._paths())
+
     def check_removal(self, user: OwnerLink):
-        """! Keep the ordinary Collaboration dialog from stranding personal workspaces."""
-        for path, name in self.choices(self.home):
+        """! Keep both administration paths from stranding personal workspaces or group assignments."""
+        if any(user in group.members for group in self.accounts(self.home)._read().groups.values()):
+            raise WorkspaceError("Remove this user from access groups before deleting their account.")
+        for path in self._paths():
             if self.identifier(path) != user.workspace and self.accounts(path).owner_link() == user:
-                raise WorkspaceError(f"Transfer ownership of {name} in Superuser before deleting this user.")
+                raise WorkspaceError("Transfer this user's workspaces in Superuser before deleting the account.")
 
     def _identity(self, path, account):
         return self.accounts(path).identity(account, self.identifier(path))
 
-    def _listed_owner(self, path: Path) -> OwnerLink | None:
-        """! Cache sidebar metadata only. Authentication and switching always read from disk."""
+    def _listed_access(self, path: Path, principal: OwnerLink) -> bool:
+        """! Cache ownership only. Group-only destinations must also check the live library directory."""
         info = account_file(path).stat()
         stamp = info.st_mtime_ns, info.st_size, info.st_ino
         if path not in self._owners or self._owners[path][0] != stamp:
-            self._owners[path] = stamp, AccountStore(account_file(path)).owner_link()
-        return self._owners[path][1]
+            data = self.accounts(path)._read()
+            self._owners[path] = stamp, data.owner(self.identifier(path)), bool(data.policy.grants)
+        _, owner, restricted = self._owners[path]
+        return owner == principal or (restricted and self.accounts(path).login_for(principal) is not None)
 
     def login_for(self, current: Path, account: Account, target: Path) -> str | None:
-        """! Resolve a live account's target login, even if a transfer assigned an alias."""
+        """! Return a target login only when this active credential can actually open it."""
         owner = self._identity(current, account)
-        if target == self.source_path(owner.workspace):
-            return owner.username
-        login, linked = self.accounts(target).linked_owner()
-        return login if linked == owner else None
+        return self._unlocked_login(target, owner, account)
+
+    def _unlocked_login(self, target, owner, account):
+        store = self.accounts(target)
+        login = store.login_for(owner)
+        if login is not None:
+            try:
+                store.resolve(replace(account, username=login))
+            except WorkspaceError as error:
+                if error.status != 401:
+                    raise
+                return None
+        return login
 
     def can_switch(self, current: Path, account: Account, target: Path) -> bool:
         """! Check membership for a live local account before offering instant activation."""
@@ -95,24 +136,31 @@ class WorkspaceLibrary:
         """! Keep a stable order as the user switches. Omit unrelated or broken stores."""
         owner = self._identity(current, account)
         source = self.source_path(owner.workspace)
-        result = []
-        for path, name in self.choices(self.home):
+        allowed = []
+        for path in self._paths():
             try:
-                if path == source or self._listed_owner(path) == owner:
-                    result.append((path, name, path == current))
+                permitted = (self.accounts(source).local_access(owner) if path == source
+                             else self._listed_access(path, owner))
+                if permitted and (path == current or self._unlocked_login(path, owner, account) is not None):
+                    allowed.append(path)
             except (OSError, WorkspaceError):
                 if path == current:
                     raise
-        return result
+        return [(path, name, path == current)
+                for path, name in self.choices(self.home, paths=allowed)]
 
-    def _names(self):
-        # Read labels without initializing missing files, acquiring sessions or
-        # treating user exports, backups and partial creations as workspaces.
-        names = {self.home: "Original workspace"}
+    def _paths(self):
+        """! Locate candidate stores without reading their project snapshots."""
+        yield self.home
         for folder in self.directory.glob("*"):
             path = self.restore(folder.name)
             if path != self.home:
-                names[path] = folder.name[:8]
+                yield path
+
+    def _names(self, paths=None):
+        # A personal list must not open unrelated projects to discover labels.
+        names = {path: ("Original workspace" if path == self.home else self.identifier(path)[:8])
+                 for path in (self._paths() if paths is None else paths)}
         for path in names:
             try:
                 info = path.stat()
@@ -130,9 +178,9 @@ class WorkspaceLibrary:
                 continue
         return names
 
-    def choices(self, selected: Path) -> list[tuple[Path, str]]:
-        """! List local choices with the selected one first, including after renames."""
-        names = self._names()
+    def choices(self, selected: Path, *, paths=None) -> list[tuple[Path, str]]:
+        """! Format permitted paths, or the full directory for library administration."""
+        names = self._names(paths)
         counts = Counter(name.casefold() for name in names.values())
         choices = []
         for path, name in names.items():
@@ -140,6 +188,18 @@ class WorkspaceLibrary:
                 name += f" ({self.identifier(path)[:8] or 'original'})"
             choices.append((path, name))
         return sorted(choices, key=lambda pair: (pair[0] != selected, pair[1].casefold()))
+
+    def named_path(self, name: str) -> Path:
+        """! Resolve an exact typed sign-in destination without exposing a directory.
+
+        @param name Workspace label, including the short suffix for duplicate names.
+        @return Library path. The caller must still authenticate against its account store.
+        """
+        matches = [path for path, label in self.choices(self.home)
+                   if label.casefold() == name.strip().casefold()]
+        if len(matches) != 1:
+            raise credentials_required()
+        return matches[0]
 
     def available_name(self, suggestion: str) -> str:
         """! Suggest a distinct, editable import name within the native input limit."""
@@ -177,7 +237,7 @@ class WorkspaceLibrary:
         # the published grant or an account that never created a workspace.
         original = self.accounts(self.source_path(link.workspace))
         with original._locked_data() as data:
-            original._validated(data.records, replace(account, username=link.username))
+            original._validated(data, replace(account, username=link.username), credential_only=True)
             return self._publish_owner(name, link, account)
 
     def _publish_owner(self, name, link: OwnerLink, actor=None):
@@ -223,4 +283,9 @@ class WorkspaceLibrary:
             if source is not None:
                 source.restore_attachments(staged)
             staged.parent.rename(destination)
-        return destination / staged.name, account
+        published = destination / staged.name
+        # The session was issued inside a temporary folder. Bind revocation to
+        # the final store while preserving the exact grant used to create it.
+        if account is not None and account._grant:
+            account = replace(account, _grant=(account_file(published), account._grant[1]))
+        return published, account

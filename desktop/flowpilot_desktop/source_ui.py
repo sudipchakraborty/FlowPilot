@@ -1,4 +1,4 @@
-"""Check an opted-in developer checkout before opening and on final desktop exit."""
+"""! Check for source updates before opening a workspace. Publishing requires separate opt-in."""
 
 import os
 import subprocess
@@ -10,17 +10,27 @@ from PySide6.QtWidgets import QMessageBox
 from .operation_progress import OperationProgress
 from .source_git import SourceSyncError
 from .source_sync import synchronize
+from .source_updates import StartupConflict, check_at_startup
 
 
 _RELAUNCH = "FLOWPILOT_SOURCE_RELAUNCH"
 
 
 class SourceSession(QObject):
+    """! Keep normal updates separate from the explicitly enabled developer sync service.
+
+    @param root Checkout containing the desktop package.
+    @param pull_only Check once before opening with no watcher or exit transfer.
+    @param started_ns Process startup time for detecting overlapping launches.
+    """
+
     stage = Signal(str)
 
-    def __init__(self, root):
+    def __init__(self, root, *, pull_only=True, started_ns=None):
         super().__init__()
         self.root = root
+        self.pull_only = pull_only
+        self.started_ns = started_ns
 
     def open(self, progress):
         """Return false when the caller should exit before loading any workspace."""
@@ -29,6 +39,8 @@ class SourceSession(QObject):
         return self._check(progress, opening=True)
 
     def close(self):
+        if self.pull_only:
+            return
         progress = OperationProgress(
             "Closing FlowPilot",
             slow_message="Please leave this PC on until the final code check and upload finish.",
@@ -42,12 +54,21 @@ class SourceSession(QObject):
         self.stage.connect(progress.set_stage, Qt.ConnectionType.QueuedConnection)
         try:
             while True:
-                progress.set_stage("Checking FlowPilot code on GitHub…" if opening else
+                progress.set_stage("Checking for FlowPilot updates on GitHub…" if opening else
                                    "Checking for code changes to push…")
                 try:
-                    changed = progress.wait_for(
-                        lambda: synchronize(self.root, pull=opening, notify=self.stage.emit)
-                    )
+                    if self.pull_only:
+                        changed = progress.wait_for(lambda: check_at_startup(
+                            self.root, notify=self.stage.emit, started_ns=self.started_ns,
+                        ))
+                    else:
+                        changed = progress.wait_for(
+                            lambda: synchronize(self.root, pull=opening, notify=self.stage.emit)
+                        )
+                except StartupConflict as error:
+                    progress.hide()
+                    QMessageBox.warning(None, "FlowPilot startup", str(error))
+                    return False
                 except (SourceSyncError, OSError) as error:
                     progress.hide()
                     message = str(error) if isinstance(error, SourceSyncError) else "Check the checkout permissions."

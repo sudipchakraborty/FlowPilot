@@ -11,7 +11,7 @@ from http.client import HTTPException, HTTPSConnection
 from ..attachments.store import MAX_ATTACHMENT_BYTES
 from ..core.errors import RevisionConflict, WorkspaceError
 from ..core.schema import validate_snapshot
-from .accounts import Account, ROLES
+from .accounts import Account, SESSION_ROLES
 from .profile import decode_avatar, display_name_text, encode_avatar
 
 
@@ -33,17 +33,20 @@ def normalize_fingerprint(fingerprint: str) -> str:
 
 
 def _account_from_json(data) -> Account:
-    if not isinstance(data, dict) or not isinstance(data.get("username"), str) or data.get("role") not in ROLES:
+    if not isinstance(data, dict) or not isinstance(data.get("username"), str) or data.get("role") not in SESSION_ROLES:
         raise _protocol_error()
     email = data.get("email", "")
-    if not isinstance(email, str):
+    alias = data.get("groupAlias", False)
+    separate = data.get("separateLogin", False)
+    if not isinstance(email, str) or type(alias) is not bool or type(separate) is not bool:
         raise _protocol_error()
     try:
         name = display_name_text(data.get("displayName", ""))
         avatar = decode_avatar(data.get("avatarPng", ""))
     except WorkspaceError as error:
         raise _protocol_error() from error
-    return Account(data["username"], data["role"], email=email, display_name=name, avatar_png=avatar)
+    return Account(data["username"], data["role"], email=email, display_name=name, avatar_png=avatar,
+                   is_group_alias=alias, separate_login=separate)
 
 
 class _PinnedTransport:
@@ -124,7 +127,12 @@ class RemoteWorkspace:
         response = transport.request("/login", {"username": username, "password": password})
         if not isinstance(response, dict) or not isinstance(response.get("token"), str) or not response["token"]:
             raise _protocol_error()
-        return cls(transport, _account_from_json(response.get("account")), response["token"])
+        session = cls(transport, _account_from_json(response.get("account")), response["token"])
+        scope = response.get("documentScope")
+        # Older hosts cannot distinguish a recreated account. Limit tracking
+        # preferences to this session until the host supports stable identities.
+        session.document_scope = scope if isinstance(scope, str) and re.fullmatch(r"[a-f0-9]{64}", scope) else None
+        return session
 
     def _request(self, path, payload=None, *, timeout=None):
         return self._transport.request(path, payload if payload is not None else {}, self._token, timeout=timeout)

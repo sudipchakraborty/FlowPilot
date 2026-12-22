@@ -116,6 +116,55 @@ class StartupProgressTests(unittest.TestCase):
         self.assertEqual(visible, [False])
         self.assertFalse(opening.isVisible())
 
+    def test_login_with_multiple_workspaces_keeps_the_form_responsive(self):
+        other, _ = self.desktop.library.create("Other", "owner", "other password")
+        observed = []
+        painted = Event()
+        authenticate = self.desktop.library.authenticate
+
+        def delayed(*args, **kwargs):
+            observed.append(painted.wait(1))
+            return authenticate(*args, **kwargs)
+
+        def submit(dialog):
+            dialog.local_user.setText("owner")
+            dialog.local_password.setText("other password")
+            QTimer.singleShot(10, painted.set)
+            dialog.local_open.click()
+            return dialog.result()
+
+        with patch.object(SignInDialog, "exec", submit), patch.object(NotificationService, "start"), \
+                patch.object(self.desktop.library, "authenticate", delayed):
+            self.assertTrue(self.desktop.startup())
+        self.assertEqual(observed, [True])
+        self.assertEqual(self.desktop.window.workspace_path, other)
+
+    def test_closed_login_discards_late_credentials_and_leaves_the_vault_empty(self):
+        self.desktop.library.create("Other", "owner", "other password")
+        closed = Event()
+        authenticate = self.desktop.library.authenticate
+
+        def delayed(*args, **kwargs):
+            if not closed.wait(2):
+                raise AssertionError("Sign-in blocked the close event.")
+            return authenticate(*args, **kwargs)
+
+        def submit(dialog):
+            dialog.show()
+            dialog.local_user.setText("owner")
+            dialog.local_password.setText("other password")
+            dialog.local_memory.choice.setChecked(True)
+            QTimer.singleShot(0, dialog.reject)
+            QTimer.singleShot(10, closed.set)
+            dialog.local_open.click()
+            return dialog.result()
+
+        with patch.object(SignInDialog, "exec", submit), patch.object(NotificationService, "start"), \
+                patch.object(self.desktop.library, "authenticate", delayed):
+            self.assertFalse(self.desktop.startup())
+        self.assertIsNone(self.desktop.window)
+        self.assertFalse(self.vault.records)
+
     def test_progress_survives_escape_and_resets_after_hiding(self):
         warning = "Sync is taking longer than usual. Keep this computer on until FlowPilot closes."
         opening = OperationProgress("Closing FlowPilot", slow_message=warning)

@@ -15,7 +15,7 @@ from flowpilot_desktop.attachments.store import AttachmentStore, attachment_root
 from flowpilot_desktop.collaboration.accounts import AccountStore
 from flowpilot_desktop.collaboration.service import LanWorkspaceHost
 from flowpilot_desktop.collaboration.workspace import LocalWorkspace
-from flowpilot_desktop.connections import SignInDialog
+from flowpilot_desktop.connections import CollaborationPane, SignInDialog
 from flowpilot_desktop.core import JsonWorkspaceRepository
 from flowpilot_desktop.dialogs import WorkspaceSettingsDialog
 from flowpilot_desktop.editor import ItemDialog
@@ -176,6 +176,28 @@ class CollaborativeUiTest(unittest.TestCase):
         self.assertIn("Workspace saved.", window.tools.console.output.toPlainText())
         self.assertEqual(self.repository.read()["revision"], 1)
         self.assertNotIn("peer", [item["id"] for item in self.repository.read()["items"]])
+
+    def test_add_account_can_show_and_hide_password_without_changing_it(self):
+        pane = CollaborationPane(LocalWorkspace(self.repository, self.accounts, self.admin))
+        self.addCleanup(pane.close)
+        add = next(button for button in pane.findChildren(QPushButton) if button.text() == "Add account")
+
+        def inspect(dialog):
+            field = dialog.password
+            field.setText("example password")
+            self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Password)
+            toggle = field.findChild(QToolButton)
+            self.assertIsNotNone(toggle)
+            self.assertTrue(toggle.isVisible())
+            self.assertEqual(toggle.accessibleName(), "Show password")
+            QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+            self.assertEqual(field.displayText(), "example password")
+            self.assertEqual(toggle.accessibleName(), "Hide password")
+            QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+            self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Password)
+            self.assertEqual(field.text(), "example password")
+
+        self._during_modal(add.click, QDialog, inspect)
 
     def test_sign_in_can_reveal_and_mask_each_password_independently(self):
         accounts = AccountStore(self.repository.data_path.parent / "new-accounts.json")

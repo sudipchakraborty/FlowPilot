@@ -224,13 +224,15 @@ class CommentHistory(ReorderableList):
         Return True on success.
     @param reorder Optional callback receiving comment ID, source line and final line.
         Reload history and return True after a successful write.
+    @param can_copy Allow both the toolbar copy command and its keyboard shortcut.
     """
 
     reloaded = Signal(bool)
     copied = Signal()
 
-    def __init__(self, save_check=None, parent=None, *, reorder=None):
+    def __init__(self, save_check=None, parent=None, *, reorder=None, can_copy=True):
         super().__init__(parent, group_for_row=self._comment_id if reorder else None)
+        self.can_copy = can_copy
         self._reorder = reorder
         self.move_requested.connect(self._move_line)
         self._save_check = save_check
@@ -312,6 +314,8 @@ class CommentHistory(ReorderableList):
 
     def copy_as_text(self):
         """! Copy the selected body lines in display order, without dates or checkbox formatting."""
+        if not self.can_copy or not self.isEnabled():
+            return
         # Checkbox markers belong to the check state, and wrapping is painted by the delegate.
         rows = sorted(self.selectedItems(), key=self.row)
         if rows:
@@ -362,6 +366,8 @@ class CommentSelectionBar(QWidget):
         select.setToolTip('Select all saved lines (Ctrl+A)')
         select.clicked.connect(self._select_all)
         self._copy = QPushButton('Copy as text')
+        if not history.can_copy:
+            self._copy.hide()
         self._copy.setToolTip('Copy selected lines without dates or checkboxes (Ctrl+C)')
         self._copy.clicked.connect(history.copy_as_text)
         for button in (select, self._copy):
@@ -384,5 +390,5 @@ class CommentSelectionBar(QWidget):
 
     def _refresh(self):
         count = len(self._history.selectedItems())
-        self._copy.setEnabled(bool(count))
+        self._copy.setEnabled(self._history.can_copy and bool(count))
         self._status.setText(f'{count} selected' if count else self._history.accessibleName())

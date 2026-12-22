@@ -1,5 +1,6 @@
 """! Personal settings editor shared by local and LAN sign-in sessions."""
 
+import re
 from functools import partial
 
 from PySide6.QtCore import Qt
@@ -19,21 +20,36 @@ from .profile_controls import avatar_pixmap, profile_image_png, profile_png
 class ProfileDialog(QDialog):
     """! Edit just the active account, staging all changes until Save.
 
-    @param account Authenticated profile, including the private recovery address.
+    @param account Authenticated profile, or None for a password-only prompt with a verifying callback.
     @param save_profile Callback taking changed fields and returning the updated account.
+    @param workspace_name Display name of the workspace whose password can be changed.
     @param on_password_changed Optional callback for a previously remembered sign-in.
     @param parent Owning window for this session.
     """
 
-    def __init__(self, account, save_profile, *, on_password_changed=None, parent=None):
+    @classmethod
+    def for_login(cls, accounts, username, workspace_name, *, on_password_changed=None, parent=None):
+        """! Prompt for a private password change without loading a profile before authentication.
+
+        @param accounts Credential store for the chosen destination.
+        @param username Exact sign-in name at that destination.
+        @param workspace_name Display label for the selected workspace.
+        """
+        def change(*, current_password, new_password):
+            actor = accounts.authenticate(username, current_password)
+            return accounts.save_profile(actor, current_password=current_password, new_password=new_password)
+
+        return cls(None, change, workspace_name=workspace_name, on_password_changed=on_password_changed, parent=parent)
+
+    def __init__(self, account, save_profile, *, workspace_name="", on_password_changed=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Profile settings")
+        self.setWindowTitle("Profile settings" if account else "FlowPilot — Change workspace password")
         self.setFixedWidth(460)
         self.account = account
         self._save_profile = save_profile
         self._password_changed = on_password_changed
         self.remember_failed = False
-        self._photo = account.avatar_png
+        self._photo = account.avatar_png if account else b""
         self.job = BackgroundJob(self)
         self.job.finished.connect(self._completed)
 
@@ -41,6 +57,13 @@ class ProfileDialog(QDialog):
         body.setContentsMargins(22, 20, 22, 20)
         body.setSpacing(16)
         body.setSizeConstraints(QLayout.SizeConstraint.SetDefaultConstraint, QLayout.SizeConstraint.SetFixedSize)
+        if account is not None:
+            self._add_header(body, account)
+        else:
+            body.addWidget(text_label(workspace_name or "Change password", "heading"))
+        self._add_fields(body, account, workspace_name)
+
+    def _add_header(self, body, account):
         header = QHBoxLayout()
         header.setSpacing(16)
         self.preview = QLabel()
@@ -71,27 +94,44 @@ class ProfileDialog(QDialog):
         identity.addLayout(actions)
         header.addLayout(identity, 1)
         body.addLayout(header)
+        for action in (self.choose, self.camera, self.remove):
+            action.setAutoDefault(False)
 
+    def _add_fields(self, body, account, workspace_name):
         self.form = QFormLayout()
         self.form.setVerticalSpacing(10)
         self.form.setHorizontalSpacing(16)
         self.form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
-        self.name = QLineEdit(account.display_name)
-        self.name.setAccessibleName("Display name")
-        self.name.setPlaceholderText(account.username)
-        self.name.setMaxLength(MAX_DISPLAY_NAME)
-        self.email = QLineEdit(account.email)
-        self.email.setAccessibleName("Recovery email")
-        self.email.setMaxLength(254)
-        self.email.setPlaceholderText("Optional")
+        if account is not None:
+            self.name = QLineEdit(account.display_name)
+            self.name.setAccessibleName("Display name")
+            self.name.setPlaceholderText(account.username)
+            self.name.setMaxLength(MAX_DISPLAY_NAME)
+            self.email = QLineEdit(account.email)
+            self.email.setAccessibleName("Recovery email")
+            self.email.setMaxLength(254)
+            self.email.setPlaceholderText("Optional")
         self.change_password = QCheckBox("Change password")
+        target = f"“{workspace_name}”" if workspace_name else "this workspace"
+        scope = (f"Your new password applies only to {target}. "
+                 "To open another workspace, sign in with its existing password.")
+        # Give Qt break points in long workspace codes without changing the accessible name.
+        self.password_scope = text_label(re.sub(r"\S{24}(?=\S)", r"\g<0>" + "\u200b", scope), "muted")
+        self.password_scope.setWordWrap(True)
+        self.change_password.setAccessibleDescription(scope)
         self.current = PasswordField("Current password")
         self.password = PasswordField("New password")
         self.password.setPlaceholderText("10–256 characters")
         self.confirm = PasswordField("Confirm new password")
-        self.form.addRow("Display name", self.name)
-        self.form.addRow("Recovery email", self.email)
-        self.form.addRow("", self.change_password)
+        if account is not None:
+            self.form.addRow("Display name", self.name)
+            self.form.addRow("Recovery email", self.email)
+            self.form.addRow("", self.change_password)
+        else:
+            self.change_password.setParent(self)
+            self.change_password.hide()
+            self.change_password.setChecked(True)
+        self.form.addRow(self.password_scope)
         self.form.addRow("Current password", self.current)
         self.form.addRow("New password", self.password)
         self.form.addRow("Confirm password", self.confirm)
@@ -107,12 +147,14 @@ class ProfileDialog(QDialog):
         cancel.clicked.connect(self.reject)
         self.save = button("Save changes", primary=True)
         self.save.clicked.connect(self._submit)
-        for action in (cancel, self.choose, self.camera, self.remove):
-            action.setAutoDefault(False)
+        cancel.setAutoDefault(False)
         self.save.setDefault(True)
         footer.addWidget(cancel)
         footer.addWidget(self.save)
         body.addLayout(footer)
+        if account is None:
+            self.current.setFocus()
+            return
         self.name.textChanged.connect(self._refresh_preview)
         self.email.textChanged.connect(self._refresh_fields)
         self.change_password.toggled.connect(self._refresh_fields)
@@ -137,6 +179,8 @@ class ProfileDialog(QDialog):
         self._refresh_save()
 
     def _changes(self):
+        if self.account is None:
+            return {}
         fields = {"display_name": self.name.text().strip(), "email": self.email.text().strip(),
                   "avatar_png": self._photo}
         return {key: value for key, value in fields.items() if value != getattr(self.account, key)}

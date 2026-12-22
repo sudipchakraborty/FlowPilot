@@ -72,7 +72,7 @@ class WorkspaceMenuBar(QMenuBar):
 
         self.help_menu = help_menu = self._add_menu("&Help")
         self._add_action(help_menu, "Quick start", commands["help"], "F1")
-        self._add_action(help_menu, "Workspace information", commands["workspace_info"])
+        self._workspace_info = self._add_action(help_menu, "Workspace information", commands["workspace_info"])
         self._add_action(help_menu, "About FlowPilot", commands["about"])
 
         self._support = self._add_action(self, "&Support", commands["support"])
@@ -115,7 +115,7 @@ class WorkspaceMenuBar(QMenuBar):
         return actions
 
     def update_selection(self, view, theme, *, project_selected, can_edit=True, can_admin=True, can_import=True,
-                         can_read=True):
+                         can_read=True, can_export=True):
         """! Sync menu checks and project commands with the visible workspace."""
         self._views[view].setChecked(True)
         self._themes[theme].setChecked(True)
@@ -123,9 +123,15 @@ class WorkspaceMenuBar(QMenuBar):
         self._search.setEnabled(can_read)
         self._mailing_list.setEnabled(can_read)
         self._views["progress"].setVisible(project_selected and can_read)
-        self._views["documents"].setVisible(project_selected and can_read)
+        if "documents" in self._views:
+            self._views["documents"].setVisible(project_selected and can_read)
         self._support.setEnabled(can_read)
-        self._export.setEnabled(can_read)
+        self._workspace_info.setEnabled(can_read)
+        if hasattr(self, "_active_action"):
+            self._active_action.setEnabled(can_read)
+            if not can_read:
+                self._active_menu.clear()
+        self._export.setEnabled(can_read and can_export)
         self._new_item.setEnabled(can_edit)
         self.create_project_action.setEnabled(can_edit)
         if self.create_workspace_action is not None:

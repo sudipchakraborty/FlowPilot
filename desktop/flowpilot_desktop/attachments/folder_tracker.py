@@ -1,0 +1,142 @@
+"""! Reconcile an explicitly selected document folder while its project is open."""
+
+import os
+
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
+
+from ..background import BackgroundJob
+from ..core.errors import WorkspaceError
+from .folders import discover_files, folder_path, linked_names
+from .shortcuts import link_batches
+
+
+class FolderTracker(QObject):
+    """! Poll one directory off the UI thread and publish new shortcuts on the Qt thread.
+
+    @param preferences Local settings with read and write operations scoped to one account.
+    @param append Commit one batch through the host's normal authorized project action.
+    @param available Check current edit access and whether a modal action is in progress.
+    @param protected_paths Application paths excluded from automatic discovery.
+    @param interval_ms Delay between checks, including retries for disconnected drives.
+    """
+
+    status_changed = Signal(str, str)
+
+    def __init__(self, preferences, append, available, protected_paths=(), *, interval_ms=2000, parent=None):
+        super().__init__(parent)
+        self._preferences = preferences
+        self._append = append
+        self._available = available
+        self._protected = protected_paths
+        self._active = False
+        self._generation = 0
+        self._project = None
+        self._known = set()
+        self._preference_error = ""
+        self._last_status = None
+        self._scan = None
+        self.folder = ""
+        self._timer = QTimer(self)
+        self._timer.setInterval(interval_ms)
+        self._timer.timeout.connect(self.refresh)
+        self._job = BackgroundJob(self)
+        self._job.finished.connect(self._finished)
+
+    @property
+    def busy(self):
+        """! Include results already queued for delivery to the GUI thread."""
+        return self._scan is not None or self._job.running
+
+    def set_active(self, active):
+        """! Observe the project surface regardless of which of its tabs is displayed."""
+        if self._active != active:
+            self._active = active
+            self._restart()
+
+    def load(self, project):
+        """! Follow the selected project, including externally added and removed shortcuts."""
+        key = (project["id"], project.get("createdAt")) if project else None
+        changed = key != self._project
+        if changed:
+            self._project = key
+            self._preference_error = ""
+            self.folder, self._known = self._preferences.read(key) if key else ("", set())
+        if self.folder:
+            names = set(linked_names(self.folder, project.get("documentLinks", ())))
+            if not names.issubset(self._known):
+                self._known.update(names)
+                try:
+                    self._preferences.write(key, self.folder, self._known)
+                    self._preference_error = ""
+                except OSError as error:
+                    self._preference_error = str(error)
+                    self._status()
+        if changed:
+            self._restart()
+
+    def choose(self, value, links):
+        """! Enable, change or forget a folder. No shared shortcut or original is removed."""
+        if not self._active or not self._project or not self._available():
+            return
+        try:
+            folder = folder_path(value) if value else ""
+            known = set(linked_names(folder, links)) if folder else set()
+            if folder and os.path.normcase(folder) == os.path.normcase(self.folder):
+                known.update(self._known)
+            self._preferences.write(self._project, folder, known)
+        except (OSError, ValueError, WorkspaceError) as error:
+            self._preference_error = str(error)
+            self._status()
+            return
+        self._preference_error = ""
+        self.folder, self._known = folder, known
+        self._restart()
+
+    def _status(self, message=""):
+        status = (self.folder, self._preference_error or message)
+        if status != self._last_status:
+            self._last_status = status
+            self.status_changed.emit(*status)
+
+    def _restart(self):
+        # Even returning to the same project must invalidate the previous in-flight scan.
+        self._generation += 1
+        self._timer.stop()
+        self._status()
+        if self._active and self.folder:
+            self._timer.start()
+            self.refresh()
+
+    def refresh(self):
+        """! Queue at most one directory listing, including on shared or slow drives."""
+        if self._timer.isActive() and not self.busy and self._available():
+            self._scan = self._generation
+            self._job.start(discover_files, self.folder, self._known.copy(), self._protected)
+
+    @Slot(object, object)
+    def _finished(self, result, error):
+        generation, self._scan = self._scan, None
+        if generation != self._generation:
+            self.refresh()
+            return
+        if not self._available():
+            return
+        if error is not None:
+            message = str(error) if isinstance(error, WorkspaceError) else "Folder unavailable. Retrying automatically."
+            self._status(message)
+            return
+        candidates, skipped = result
+        # A manual change can arrive between starting the scan and delivering its result.
+        additions = [link for link in candidates if os.path.normcase(link["name"]) not in self._known]
+        try:
+            for batch in link_batches(additions):
+                if generation != self._generation or not self._available():
+                    return
+                # A successful dispatch refreshes the project and records the new names in load().
+                self._append(batch)
+        except (OSError, ValueError, WorkspaceError) as failure:
+            if generation == self._generation:
+                self._status(str(failure))
+            return
+        if generation == self._generation:
+            self._status(f"Skipped {skipped} invalid or unreadable files." if skipped else "")

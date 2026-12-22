@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 from .attachments.store import AttachmentStore, attachment_root, validated_metadata
+from .collaboration.accounts import authorize
 from .core import WorkspaceError
 from .core.transfer import read_workspace_document, read_workspace_export, workspace_document
 
@@ -25,6 +26,10 @@ def export_package(path: Path, repository, preferences: dict) -> int:
     @param preferences Portable display settings for this workspace.
     @return Number of attachments in the package.
     """
+    account = getattr(repository, "account", None)
+    if account is not None:
+        # A workspace with no attachments must still require export permission.
+        authorize(account.role, "export")
     snapshot = repository.read()
     document = workspace_document(snapshot, preferences)
     attachments = getattr(repository, "attachments", None)

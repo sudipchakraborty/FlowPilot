@@ -111,6 +111,37 @@ class ProjectSyncUiTests(unittest.TestCase):
         self.assertIsNotNone(self.remote.latest)
         self.assertIsNone(c.conflict)
 
+    def test_revocation_stops_checks_and_skips_final_upload_on_close(self):
+        c = self.controller()
+        c.configure(self.config)
+        self.finish(c)
+        self.window.snapshot["workspace"]["name"] = "Pending edit"
+        self.path.write_text(json.dumps(self.window.snapshot), encoding="utf-8")
+        with patch.object(c.executor, "submit") as submit:
+            c.revoke()
+            self.assertFalse(c.timer.isActive())
+            self.assertFalse(c.poll.isActive())
+            self.assertFalse(c.check.isEnabled())
+            self.assertFalse(c.settings_action.isEnabled())
+            self.assertTrue(c.status.isHidden())
+            c.start()
+            self.assertFalse(c.begin_close())
+            c.shutdown()
+            submit.assert_not_called()
+
+    def test_sync_rechecks_permission_at_execution_including_queued_close(self):
+        c = self.controller()
+        c.configure(self.config)
+        self.finish(c)
+        self.window.snapshot["workspace"]["name"] = "Pending edit"
+        self.path.write_text(json.dumps(self.window.snapshot), encoding="utf-8")
+        self.window.repository.account.role = "view"
+        c.check.trigger()
+        self.finish(c)
+        self.assertTrue(c.begin_close())
+        self.finish(c)
+        self.assertEqual(self.remote.uploads, 1)
+
     def test_close_queues_final_local_edit_after_inflight_upload(self):
         entered, resume = threading.Event(), threading.Event()
         push = self.remote.push

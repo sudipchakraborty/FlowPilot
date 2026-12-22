@@ -76,7 +76,12 @@ function Set-FlowPilotDesktopShortcut([string]$Launcher, [string]$HomeFile, [swi
     $target = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{0}" -Library "{1}"' -f $Launcher, $HomeFile
     $ours = $link.TargetPath -eq $target -and $link.Arguments -eq $arguments
-    $installerLink = $link.TargetPath -eq $installed -and $link.Arguments -eq ('--library "{0}"' -f $HomeFile)
+    # A standard MSI shortcut has no arguments and uses the installed library's default path.
+    $installedHome = Join-Path $env:LOCALAPPDATA 'FlowPilot\data\desktop-workspace.json'
+    $installerLink = $link.TargetPath -eq $installed -and (
+        $link.Arguments -eq ('--library "{0}"' -f $HomeFile) -or
+        (-not $link.Arguments -and $HomeFile -eq $installedHome)
+    )
     if ($exists -and -not ($ours -or $installerLink)) {
         throw 'FlowPilot.lnk points to a different application or library. Left it unchanged.'
     }

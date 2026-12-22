@@ -23,7 +23,7 @@ class SourceSessionTests(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.session = source_ui.SourceSession(self.root)
+        self.session = source_ui.SourceSession(self.root, pull_only=False)
         self.progress = OperationProgress("Opening FlowPilot")
         self.addCleanup(self.progress.hide)
         self.sync = self.enterContext(patch.object(source_ui, "synchronize", return_value=False))
@@ -54,7 +54,7 @@ class SourceSessionTests(unittest.TestCase):
             self.assertEqual(launch.call_args.args[0], [sys.executable, "-m", "flowpilot_desktop", *arguments])
             self.assertEqual(launch.call_args.kwargs["cwd"], self.root / "desktop")
             with patch.dict(os.environ, launch.call_args.kwargs["env"]):
-                self.assertTrue(source_ui.SourceSession(self.root).open(self.progress))
+                self.assertTrue(source_ui.SourceSession(self.root, pull_only=False).open(self.progress))
                 self.sync.assert_called_once()
 
     def test_failed_checks_require_a_decision_and_support_retry(self):
@@ -67,3 +67,31 @@ class SourceSessionTests(unittest.TestCase):
             self.session.close()
         self.assertEqual(choose.call_count, 3)
         self.assertFalse(choose.call_args.kwargs["opening"])
+
+    def test_default_startup_is_pull_only_even_on_close_and_offline(self):
+        (self.root / ".git").mkdir()
+        session = source_ui.SourceSession(self.root)
+        with patch.object(source_ui, "check_at_startup", return_value=False) as check:
+            self.assertTrue(session.open(self.progress))
+            self.progress.hide()
+            session.close()
+        check.assert_called_once()
+        self.sync.assert_not_called()
+
+    def test_restart_failure_never_opens_the_workspace_with_mixed_modules(self):
+        session = source_ui.SourceSession(self.root, pull_only=True)
+        with patch.object(source_ui, "check_at_startup", return_value=True), \
+                patch.object(source_ui.subprocess, "Popen", side_effect=OSError), \
+                patch.object(source_ui.QMessageBox, "critical") as message:
+            self.assertFalse(session.open(self.progress))
+            message.assert_called_once()
+        self.sync.assert_not_called()
+
+    def test_concurrent_startup_stops_before_entering_the_workspace(self):
+        session = source_ui.SourceSession(self.root)
+        busy = source_ui.StartupConflict("Another launch is in progress.")
+        with patch.object(source_ui, "check_at_startup", side_effect=busy), \
+                patch.object(source_ui.QMessageBox, "warning") as warning:
+            self.assertFalse(session.open(self.progress))
+            self.assertIn("Another launch", warning.call_args.args[-1])
+        self.sync.assert_not_called()

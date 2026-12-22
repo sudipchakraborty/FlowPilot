@@ -64,14 +64,14 @@ class WorkspaceTransfer:
     def export_workspace(self):
         """! Export this workspace as a file package or a backward-compatible JSON document."""
         window = self.window
-        if window._session_invalid:
+        if not window._can_export:
             return
         name = window.snapshot["workspace"]["name"]
         safe = re.sub(r'[\\/:*?"<>|.\x00-\x1f\ud800-\udfff]', "_", name[:80]).strip()
         filename, selected = QFileDialog.getSaveFileName(
             window, f"Export workspace — {name}", f"FlowPilot-{safe}", f"{_PACKAGE};;{_JSON}",
         )
-        if not filename or window._session_invalid:
+        if not filename or not window._can_export:
             return
         try:
             path = Path(filename)
@@ -94,7 +94,8 @@ class WorkspaceTransfer:
             else:
                 raise WorkspaceError("Choose a .flowpilot or .json file.")
         except (OSError, ValueError, RuntimeError, WorkspaceError) as error:
-            window._show_message("Unable to export workspace", str(error), QMessageBox.Icon.Warning)
+            if not window._end_revoked_session(error):
+                window._show_message("Unable to export workspace", str(error), QMessageBox.Icon.Warning)
         else:
             window.statusBar().showMessage(f"{detail} exported to {path}", 10000)
 

@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from time import time_ns
 
 from .paths import data_directory, resource_root, workspace_paths
 
@@ -31,6 +32,7 @@ def _launch_options(argv):
 
 def main(argv=None, *, sync_source=False):
     """! Launch the application with the selected JSON workspace."""
+    started_ns = time_ns()
     args = _launch_options(argv)
 
     from PySide6.QtGui import QIcon
@@ -56,9 +58,9 @@ def main(argv=None, *, sync_source=False):
     source = None
     if sync_source and not getattr(sys, "frozen", False):
         from .source_sync import enabled
-        if enabled(root):
+        if (root / ".git").is_dir():
             from .source_ui import SourceSession
-            source = SourceSession(root)
+            source = SourceSession(root, pull_only=not enabled(root), started_ns=started_ns)
             if not source.open(opening):
                 opening.hide()
                 return 0

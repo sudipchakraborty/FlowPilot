@@ -1,4 +1,4 @@
-"""Files eligible for automatic publishing to the public FlowPilot source repository."""
+"""! FlowPilot source file types, shared validation and outgoing publication checks."""
 
 import re
 from pathlib import PurePosixPath
@@ -36,18 +36,23 @@ def allowed_path(path: str, *, new: bool) -> bool:
     }
 
 
-def validate_content(path: str, data: bytes) -> None:
-    """Reject binaries, common credential patterns and incomplete Python saves."""
+def validate_source(path: str, data: bytes) -> str:
+    """! Check incoming or outgoing source without running it. Return the decoded text."""
     if len(data) > MAX_FILE_BYTES or b'\0' in data:
-        raise ValueError(f'Review the size or file type of {path} before publishing.')
+        raise ValueError(f'Review the size or file type of {path}.')
     try:
         text = data.decode('utf-8-sig')
     except UnicodeDecodeError:
-        raise ValueError(f'Only UTF-8 source can be published automatically. Review {path}.') from None
-    if _PRIVATE_CONTENT.search(text):
-        raise ValueError(f'Possible credential in {path}. Remove it before publishing.')
+        raise ValueError(f'Only UTF-8 source can be transferred automatically. Review {path}.') from None
     if path.endswith('.py'):
         try:
             compile(data, path, 'exec', dont_inherit=True)
         except SyntaxError as error:
             raise ValueError(f'Fix the Python syntax in {path} at line {error.lineno}.') from None
+    return text
+
+
+def validate_content(path: str, data: bytes) -> None:
+    """! Additionally reject possible credentials before publishing local files or history."""
+    if _PRIVATE_CONTENT.search(validate_source(path, data)):
+        raise ValueError(f'Possible credential in {path}. Remove it before publishing.')

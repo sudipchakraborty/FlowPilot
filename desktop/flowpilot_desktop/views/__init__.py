@@ -3,6 +3,7 @@
 from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import QTabWidget
 
+from ..attachments.folders import FolderSettings
 from .activity_view import ActivityView
 from .board_view import BoardView
 from .documents import DocumentsView
@@ -19,6 +20,9 @@ class WorkspaceViews(QTabWidget):
 
     The host owns selection scope, workspace state and mutations. View commands
     expose item identifiers so the same widgets can be used with other storage adapters.
+
+    @param can_export Allow the report and note-copy commands for this session.
+    @param can_open_files Build the document browser only for authorized sessions.
     """
 
     item_open_requested = Signal(str)
@@ -30,7 +34,9 @@ class WorkspaceViews(QTabWidget):
     create_requested = Signal(object)
 
     def __init__(self, parent=None, *, items=lambda: (), write_progress=None,
-                 attachment_service=None, write_documents=None, reload_documents=None, protected_paths=()):
+                 attachment_service=None, write_documents=None, reload_documents=None, protected_paths=(),
+                 document_settings=None, document_account="", document_access=lambda: True,
+                 can_export=True, can_open_files=True):
         super().__init__(parent)
         self.setObjectName("workspaceViews")
         self.setDocumentMode(True)
@@ -39,10 +45,8 @@ class WorkspaceViews(QTabWidget):
         self.timeline_view = TimelineView(self)
         self.activity_view = ActivityView(self)
         self.pert_view = PertView(self)
-        self.progress_view = ProgressInfoView(items, write_progress, self)
-        self.documents_view = DocumentsView(attachment_service, can_edit=write_documents is not None,
-                                            dispatch=write_documents, reload_workspace=reload_documents,
-                                            protected_paths=protected_paths, parent=self)
+        self.progress_view = ProgressInfoView(items, write_progress, self, can_export=can_export)
+        self.documents_view = None
         tabs = (
             ("list", "List", self.list_view),
             ("board", "Board", self.board_view),
@@ -50,14 +54,24 @@ class WorkspaceViews(QTabWidget):
             ("activity", "Activity", self.activity_view),
             ("pert", "PERT", self.pert_view),
         )
-        self.view_keys = tuple(key for key, _, _ in tabs) + ("progress", "documents")
+        self.view_keys = tuple(key for key, _, _ in tabs) + ("progress",)
         for _, caption, view in tabs:
             self.addTab(view, caption)
             view.item_open_requested.connect(self.item_open_requested.emit)
         self._progress_tab = self.addTab(self.progress_view, "Progress Info")
-        self._documents_tab = self.addTab(self.documents_view, "Documents")
         self.setTabVisible(self._progress_tab, False)
-        self.setTabVisible(self._documents_tab, False)
+        # Omit the page and its key together. A saved Documents preference then
+        # follows the host's normal fallback to List without loading any links.
+        if can_open_files:
+            self.documents_view = DocumentsView(
+                attachment_service, can_edit=write_documents is not None, dispatch=write_documents,
+                reload_workspace=reload_documents, folder_access=document_access,
+                folder_settings=FolderSettings(document_settings, document_account),
+                protected_paths=protected_paths, parent=self,
+            )
+            self.view_keys += ("documents",)
+            self._documents_tab = self.addTab(self.documents_view, "Documents")
+            self.setTabVisible(self._documents_tab, False)
         self.list_view.move_dialog_requested.connect(self.move_dialog_requested.emit)
         self.list_view.item_child_requested.connect(self.item_child_requested.emit)
         self.list_view.item_update_requested.connect(self.item_update_requested.emit)
@@ -67,6 +81,18 @@ class WorkspaceViews(QTabWidget):
         self.board_view.status_requested.connect(self.status_requested.emit)
         self.board_view.create_requested.connect(self.create_requested.emit)
 
+    def showEvent(self, event):
+        """! Catch up on folder additions even if the project opens on another tab."""
+        super().showEvent(event)
+        if self.documents_view is not None:
+            self.documents_view.set_tracking_active(True)
+
+    def hideEvent(self, event):
+        """! Drop pending directory results on sign-out, workspace change or close."""
+        if self.documents_view is not None:
+            self.documents_view.set_tracking_active(False)
+        super().hideEvent(event)
+
     def set_project(self, project):
         """! Hide project-only controls on workspace pages and after a project is removed."""
         with QSignalBlocker(self):
@@ -75,9 +101,11 @@ class WorkspaceViews(QTabWidget):
             if project is None and selected in (self.progress_view, self.documents_view):
                 selected = self.list_view
             self.setTabVisible(self._progress_tab, project is not None)
-            self.setTabVisible(self._documents_tab, project is not None)
+            if self.documents_view is not None:
+                self.setTabVisible(self._documents_tab, project is not None)
             self.setCurrentWidget(selected)
-        self.documents_view.load(project)
+        if self.documents_view is not None:
+            self.documents_view.load(project)
         # Avoid building a large history until the user opens the notes tab.
         if self.currentWidget() is self.progress_view or project is None:
             self.progress_view.load(project)

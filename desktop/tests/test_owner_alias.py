@@ -52,7 +52,10 @@ class OwnerAliasTest(unittest.TestCase):
         fresh = self.store.save_profile(alias, display_name="Owner", current_password="owner password",
                                         new_password="updated password")
         self.assertEqual((fresh.username, fresh.display_name), ("admin.2", "Owner"))
-        self.assertEqual(self.original.authenticate("admin", "updated password").display_name, "Owner")
+        self.assertEqual(self.original.authenticate("admin", "owner password").display_name, self.owner.display_name)
+        with self.assertRaises(WorkspaceError):
+            self.original.authenticate("admin", "updated password")
+        self.assertFalse(SuperuserService.available(self.library, self.other, fresh))
         self.store.save_profile(self.member, display_name="Local")
         self.assertEqual(self.store.authenticate("admin", "other password").display_name, "Local")
         self.assertEqual(self.store.resolve(fresh).display_name, "Owner")
@@ -111,7 +114,9 @@ class OwnerAliasTest(unittest.TestCase):
             message = smtp.return_value.send_message.call_args.args[0]
             code = re.search(r"\b[0-9A-F]{4}(?:-[0-9A-F]{4}){5}\b", message.get_content()).group()
             local.recovery.reset("admin.2", "owner@example.test", code, "reset password")
-            self.original.authenticate("admin", "reset password")
+            self.original.authenticate("admin", "owner password")
+            with self.assertRaises(WorkspaceError):
+                self.original.authenticate("admin", "reset password")
             self.store.authenticate("admin.2", "reset password")
             self.store.authenticate("admin", "other password")
             data = json.loads(self.file.read_text(encoding="utf-8"))
@@ -123,20 +128,24 @@ class OwnerAliasTest(unittest.TestCase):
                 validate()
 
     def test_only_remembered_logins_with_matching_alias_receive_the_new_password(self):
-        vault = Mock(available=True)
+        from tests.test_sign_in_options import _MemoryStore
+
+        vault = _MemoryStore()
         desktop = DesktopWorkspaces(self.library, self.home, settings_factory=Mock, remember=vault, restore=False)
         home = desktop._services(self.home)
         other = desktop._services(self.other)
         alias = self.store.authenticate("admin.2", "owner password")
+        vault.save(home.scope, "admin", "owner password")
+        vault.save(other.scope, "admin.2", "owner password")
         with (patch("flowpilot_desktop.desktop_workspaces.WorkspaceWindow") as window,
               patch.object(NotificationService, "start")):
-            desktop._activate(other.session(alias), other)
+            desktop._activate(other.session(alias), other, remembered=True)
         self.addCleanup(desktop._resources.close)
         update = window.call_args.kwargs["on_password_changed"]
-        vault.load.side_effect = {home.scope: ("admin", "old owner"), other.scope: ("admin", "other password")}.get
         update(alias.username, "new password")
-        vault.save.assert_called_once_with(home.scope, "admin", "new password")
-        vault.save.reset_mock()
-        vault.load.side_effect = {other.scope: ("admin.2", "old owner")}.get
-        update(alias.username, "new password")
-        vault.save.assert_called_once_with(other.scope, "admin.2", "new password")
+        self.assertEqual(vault.load(other.scope), ("admin.2", "new password"))
+        self.assertEqual(vault.load(home.scope), ("admin", "owner password"))
+        vault.save(other.scope, "admin", "other password")
+        update(alias.username, "another password")
+        self.assertEqual(vault.load(other.scope), ("admin", "other password"))
+        self.assertEqual(vault.load(home.scope), ("admin", "owner password"))

@@ -5,7 +5,7 @@ from html import escape
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QLayout, QLineEdit, QMessageBox,
+    QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QLayout, QLineEdit, QMessageBox,
     QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -15,6 +15,8 @@ from ..collaboration.profile import MAX_DISPLAY_NAME
 from ..controls import button, text_label
 from ..core import WorkspaceError
 from ..password_field import PasswordField
+from .access import WorkspacePermissionsDialog
+from .groups_ui import GroupAccessDialog, GroupEditor
 from .models import User
 
 
@@ -71,7 +73,8 @@ def _choices(field, choices, index=-1):
         field.setCurrentIndex(index)
 
 
-def _confirmed(parent, action, message):
+def _confirmation(parent, action, message):
+    """! Build a plain-text confirmation with cancellation as the safe default."""
     dialog = QMessageBox(parent)
     dialog.setWindowTitle(action)
     dialog.setTextFormat(Qt.TextFormat.PlainText)
@@ -79,6 +82,11 @@ def _confirmed(parent, action, message):
     cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
     confirm = dialog.addButton(action, QMessageBox.ButtonRole.AcceptRole)
     dialog.setDefaultButton(cancel)
+    return dialog, confirm
+
+
+def _confirmed(parent, action, message):
+    dialog, confirm = _confirmation(parent, action, message)
     dialog.exec()
     return dialog.clickedButton() == confirm
 
@@ -101,7 +109,8 @@ class _AccountDialog(QDialog):
         if reset:
             effect = ("You will need to sign in again." if user.is_superuser
                       else "Their active sessions will end.")
-            layout.addWidget(_label(f"Set a new password for {_user_name(user)}. {effect}"))
+            layout.addWidget(_label(f"Set a new password for {user.key.username} in {user.origin} only. "
+                                    f"Other workspace passwords will stay the same. {effect}"))
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -233,6 +242,14 @@ class _Page(QWidget):
                     row.setToolTip(index, f"<span>{escape(text)}</span>")
         self._filter()
 
+    def select(self, matches):
+        """! Keep a visible row selected by stable identity after a data refresh."""
+        for index in range(self.table.topLevelItemCount()):
+            item = self.table.topLevelItem(index)
+            if not item.isHidden() and matches(item.data(0, Qt.UserRole)):
+                self.table.setCurrentItem(item)
+                break
+
     def _filter(self):
         query = self.search.text().strip().casefold()
         first = None
@@ -254,10 +271,11 @@ class SuperuserDialog(QDialog):
 
     @param service Directory provider that revalidates permission on each operation.
     @param parent Window owning the currently authenticated local session.
+    @param workspaces Open on the Workspaces tab when launched from Workspace settings.
     @note Check sign_in_required on return to end a session after its own password reset.
     """
 
-    def __init__(self, service, parent=None):
+    def __init__(self, service, parent=None, *, workspaces=False):
         super().__init__(parent)
         self.service = service
         self.sign_in_required = False
@@ -279,6 +297,10 @@ class SuperuserDialog(QDialog):
         self._build_users()
         self._build_workspaces()
         self._build_projects()
+        self._build_groups()
+        if workspaces:
+            self.tabs.setCurrentWidget(self.workspaces)
+            self.workspaces.search.setFocus()
         bottom = QHBoxLayout()
         self.feedback = _label()
         bottom.addWidget(self.feedback, 1)
@@ -307,17 +329,40 @@ class SuperuserDialog(QDialog):
         self.users.layout_box.addLayout(buttons)
 
     def _build_workspaces(self):
-        headers = ["Workspace", "Owner", "Owner’s original workspace", "Projects"]
-        self.workspaces = _Page("Workspaces", headers, {3: 88}, self._workspace_changed)
+        headers = ["Workspace", "Owner", "Owner’s workspace", "Projects", "Access"]
+        self.workspaces = _Page("Workspaces", headers, {3: 88, 4: 135}, self._workspace_changed)
         self.tabs.addTab(self.workspaces, "Workspaces")
+        self.manage_access = _action("Manage access…", self._manage_access)
+        self.manage_access.setToolTip("Allow or block individual workspace accounts")
+        self.workspaces.toolbar.addWidget(self.manage_access)
+        self.group_access = _action("Group access…", self._group_access, True)
+        self.workspaces.toolbar.addWidget(self.group_access)
+        self.owner_hint = _label("Add another account on the Users tab to transfer ownership.")
+        self.workspaces.layout_box.addWidget(self.owner_hint)
         row = QHBoxLayout()
         row.addWidget(text_label("New owner"))
         self.new_owner = _combo("New owner")
         self.new_owner.currentIndexChanged.connect(self._enable_workspace)
         row.addWidget(self.new_owner, 1)
-        self.move_workspace = _action("Transfer ownership…", self._transfer_workspace, True)
+        self.move_workspace = _action("Transfer ownership…", self._transfer_workspace)
         row.addWidget(self.move_workspace)
         self.workspaces.layout_box.addLayout(row)
+
+    def _build_groups(self):
+        self.groups = _Page("Groups", ["Group", "Members", "Workspace permissions"], {1: 100}, self._group_changed)
+        self.tabs.addTab(self.groups, "Groups")
+        self.add_group = _action("Create group…", lambda: self._edit_group(create=True), True)
+        self.groups.toolbar.addWidget(self.add_group)
+        self.groups.table.itemDoubleClicked.connect(lambda: self._edit_group())
+        self.group_hint = _label()
+        self.groups.layout_box.addWidget(self.group_hint)
+        actions = QHBoxLayout()
+        self.edit_group = _action("Edit group…", self._edit_group)
+        self.delete_group = _action("Delete group…", self._delete_group)
+        actions.addWidget(self.edit_group)
+        actions.addStretch()
+        actions.addWidget(self.delete_group)
+        self.groups.layout_box.addLayout(actions)
 
     def _build_projects(self):
         self.projects = _Page("Projects", ["Key", "Project", "Source workspace", "Items"],
@@ -355,16 +400,35 @@ class SuperuserDialog(QDialog):
             return
         self.tabs.setEnabled(True)
         users = {u.key: u for u in self.data.users}
+        self._assignments = {group.id: [] for group in self.data.groups}
+        for workspace in self.data.workspaces:
+            for group_id, level in workspace.group_grants:
+                if group_id in self._assignments:
+                    self._assignments[group_id].append(f"{workspace.name} · {level.title()}")
+        selected_group = self.groups.selected
+        self.groups.empty.setText("No groups match this search." if self.data.groups else
+                                  "Create a group to manage several users together.")
+        self.groups.populate(
+            (g, [g.name, str(len(g.members)), ", ".join(self._assignments[g.id]) or "Unassigned"],
+             " ".join(_user_name(users[member]) for member in g.members if member in users))
+            for g in self.data.groups
+        )
+        if selected_group:
+            self.groups.select(lambda group: group.id == selected_group.id)
         self.users.populate(
             (u, [u.key.username, u.display_name or "—", u.origin,
                  "Superuser" if u.is_superuser else u.role.title(), str(u.owned)], u.email)
             for u in self.data.users
         )
+        selection = self.workspaces.selected
         self.workspaces.populate(
             (w, [w.name, users[w.owner].key.username if w.owner in users else "Unassigned",
-                 users[w.owner].origin if w.owner in users else "—", str(len(w.projects))], "")
+                 users[w.owner].origin if w.owner in users else "—", str(len(w.projects)),
+                 f"Groups only ({len(w.group_grants)})" if w.group_grants else "Individual"], "")
             for w in self.data.workspaces
         )
+        if selection:
+            self.workspaces.select(lambda workspace: workspace.key == selection.key)
         _choices(self.source, [("All source workspaces", None), *((w.name, w) for w in self.data.workspaces)], 0)
         _choices(self.recipient, ((_user_name(user), user) for user in self.data.users))
         self._projects()
@@ -372,14 +436,17 @@ class SuperuserDialog(QDialog):
 
     def _user_changed(self):
         user = self.users.selected
+        grouped = user and any(user.key in group.members for group in self.data.groups)
         self.edit_user.setEnabled(user is not None)
         self.reset_password.setEnabled(user is not None)
-        self.delete_user.setEnabled(bool(user and not user.is_superuser and not user.owned))
+        self.delete_user.setEnabled(bool(user and not user.is_superuser and not user.owned and not grouped))
         hint = ""
         if user and user.is_superuser:
             hint = "You cannot delete your superuser account or change its role."
         elif user and user.owned:
             hint = "Transfer this user’s workspaces before deleting their account."
+        elif grouped:
+            hint = "Remove this user from their groups before deleting their account."
         elif user:
             hint = user.email or "No recovery email configured."
         self.user_hint.setText(_wrappable(hint))
@@ -417,26 +484,140 @@ class SuperuserDialog(QDialog):
 
     def _workspace_changed(self):
         workspace = self.workspaces.selected
+        self.manage_access.setEnabled(workspace is not None)
+        self.group_access.setEnabled(workspace is not None)
         _choices(self.new_owner, ((_user_name(u), u) for u in self.data.users if workspace and u.key != workspace.owner))
         self.new_owner.setEnabled(self.new_owner.count() > 0)
+        self.owner_hint.setVisible(workspace is not None and not self.new_owner.count())
         self._enable_workspace()
 
     def _enable_workspace(self):
         self.move_workspace.setEnabled(self.new_owner.currentIndex() >= 0)
 
+    def _manage_access(self):
+        """! Send only the selected workspace, original permission rows and new allowlist."""
+        workspace = self.workspaces.selected
+        if workspace is None:
+            return
+        try:
+            original = self.service.permissions(workspace)
+        except (WorkspaceError, OSError) as error:
+            self.feedback.setText(_error(error))
+            return
+
+        def save(enabled):
+            self.service.set_permissions(workspace, original, enabled)
+
+        dialog = WorkspacePermissionsDialog(_wrappable(workspace.name), original, save, self,
+                                            restricted=bool(workspace.group_grants))
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.feedback.setText(_wrappable(f"Access saved for “{workspace.name}”."))
+        finally:
+            dialog.deleteLater()
+
+    def _group_changed(self):
+        group = self.groups.selected
+        assigned = bool(group and self._assignments[group.id])
+        self.edit_group.setEnabled(group is not None)
+        self.delete_group.setEnabled(bool(group) and not assigned)
+        self.group_hint.setText("Remove this group from its workspaces before deleting it." if assigned else
+                                "Use Workspaces → Group access to assign this group to a workspace.")
+
+    def _edit_group(self, *, create=False):
+        group = None if create else self.groups.selected
+        if not create and group is None:
+            return
+        dialog = GroupEditor(group, self.data.users, self.service.save_group, self,
+                             assigned=len(self._assignments[group.id]) if group else 0)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            saved = dialog.result_group
+        finally:
+            dialog.deleteLater()
+        self.groups.search.clear()
+        self._reload("Group created. Choose Workspaces → Group access to assign permissions." if create else
+                     "Group saved. Its permissions apply across all assigned workspaces.")
+        self.groups.select(lambda entry: entry.id == saved.id)
+
+    def _delete_group(self):
+        group = self.groups.selected
+        if not group or self._assignments[group.id]:
+            return
+        if not _confirmed(self, "Delete group", f"Delete “{group.name}” and its membership list? "
+                          "User accounts and workspaces will remain. This cannot be undone."):
+            return
+        try:
+            self.service.delete_group(group)
+        except (OSError, WorkspaceError) as error:
+            self.feedback.setText(_error(error))
+            return
+        self._reload("Group deleted.")
+
+    def _group_access(self):
+        """! Check the selection before opening, then submit the original snapshot on save."""
+        workspace = self.workspaces.selected
+        if workspace is None:
+            return
+        if not self.data.groups and not workspace.group_grants:
+            self.tabs.setCurrentWidget(self.groups)
+            self.add_group.setFocus()
+            self.feedback.setText("Create a group first. Your workspace selection will be kept.")
+            return
+        try:
+            policy = self.service.group_policy(workspace)
+            if policy.grants != workspace.group_grants or self.service.groups() != self.data.groups:
+                raise WorkspaceError("Group access changed. Refresh and try again.")
+        except (OSError, WorkspaceError) as error:
+            self.feedback.setText(_error(error))
+            return
+
+        def preview(target, grants):
+            rows = self.service.group_logins(target, grants)
+            if self.service.group_policy(target) != policy:
+                raise WorkspaceError("Group access changed. Refresh and try again.")
+            return rows
+
+        dialog = GroupAccessDialog(workspace, self.data, policy, preview,
+                                   self.service.set_group_policy, _confirmed, self)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._reload(_wrappable(f"Access saved for “{workspace.name}”."))
+        finally:
+            dialog.deleteLater()
+
     def _transfer_workspace(self):
         workspace, user = self.workspaces.selected, self.new_owner.currentData()
         if not workspace or not user:
             return
-        previous = ("The previous linked owner loses access. "
-                    if workspace.owner and workspace.owner.workspace != workspace.key else "")
+        previous = next((account for account in self.data.users if account.key == workspace.owner), None)
+        linked = workspace.owner and workspace.owner.workspace != workspace.key
+        effect = ""
+        if linked and workspace.group_grants:
+            effect = "The previous owner loses administrator rights but keeps any group permissions. "
+        elif linked:
+            effect = "The previous linked owner loses access. "
+        elif previous and previous.is_superuser:
+            effect = "The library superuser keeps access. "
+        elif previous:
+            effect = f"The previous owner is {previous.key.username}. "
         message = (f"Transfer “{workspace.name}” to {_user_name(user)}?\n\n"
-                   f"The new owner receives administrator rights. {previous}"
-                   "Other local accounts keep their roles.")
-        if not _confirmed(self, "Transfer ownership", message):
+                   f"The new owner receives administrator rights. {effect}"
+                   "Other accounts keep their existing permissions.")
+        prompt, confirm = _confirmation(self, "Transfer ownership", message)
+        if previous and not linked and not previous.is_superuser:
+            revoke = QCheckBox("Remove the previous owner’s access")
+            revoke.setChecked(True)
+            prompt.setCheckBox(revoke)
+        prompt.exec()
+        if prompt.clickedButton() != confirm:
             return
         try:
-            login = self.service.transfer_workspace(workspace, user)
+            if prompt.checkBox() and prompt.checkBox().isChecked():
+                login = self.service.transfer_workspace(workspace, user, revoke_previous=True)
+            else:
+                login = self.service.transfer_workspace(workspace, user)
         except (WorkspaceError, OSError) as error:
             self.feedback.setText(_error(error))
             return

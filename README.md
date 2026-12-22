@@ -10,6 +10,8 @@ On a new computer, create the first local administrator at sign-in. The packaged
 
 ### Windows app updates
 
+For a managed laptop with approved Git and Python, use the [source launcher with pull-only updates](#automatic-updates-for-the-python-desktop-app). The MSI and Start menu copy follow the separate packaged update process below.
+
 The packaged Windows app checks for a newer published build in the background when the first workspace opens. **Update now** downloads the executable, verifies its publisher signature and SHA-256, closes the app normally, then restarts with the same library. **Later** keeps the current version until you check again or reopen FlowPilot. Use **Help → Check for updates…** for a manual check and **Help → About FlowPilot** for the running version. If the first restart fails immediately, the helper attempts to restore the previous executable. Windows Installer may still show the version originally installed by MSI.
 
 The update feed is the public `desktop-updates` branch. Ordinary source commits do not trigger installs. Only a newer signed manifest with a matching executable at its specified Git commit can trigger an update. The in-app signature is separate from Windows Authenticode. Earlier builds need a one-time installation of an update-enabled build.
@@ -40,6 +42,22 @@ The launcher installs the Qt and TLS dependencies into a project-local virtual e
 
 On first launch, FlowPilot copies `data/workspace.json` into `data/desktop-workspace.json` if a browser workspace exists. Otherwise, the desktop workspace starts empty. Changes made through the desktop and browser apps are saved to their own files after that copy. To start a separate desktop workspace, use `-Workspace` with a new JSON path. Use `-ImportFrom` with `-Workspace` to copy an existing snapshot to that new path.
 
+#### Automatic updates for the Python desktop app
+
+Use a trusted, writable Git clone of `https://github.com/sudipchakraborty/FlowPilot.git` with `main` tracking `origin/main`. Launch the clone through `.\Run-Desktop.ps1` or its desktop icon using a normal Windows account. Keep endpoint protection enabled. The source updater uses the installed Git and Python and never downloads or launches an updater EXE. First-time Python environment setup is separate.
+
+Before opening the library, FlowPilot checks the current commit on GitHub. A newer commit on the same history is fetched and checked before Git fast-forwards a clean checkout. FlowPilot then restarts once with the same Python interpreter and launch arguments. This trusts the people who can write to the repository's `main` branch. The signed Windows release feed and its version numbers are separate.
+
+If the network is unavailable, the checkout has local or staged edits, or the histories conflict, FlowPilot opens the local version. The updater also defers changes to Python dependencies, workspaces, unexpected file types, links, or source files that fail validation. Review these changes manually. Use **Help → Source update status…** to see the last startup result. The local record is in `.git/flowpilot-update-status.json`.
+
+There is no automatic code upload, commit, stash or sign-in watcher in this mode. **Project sync** continues to use your existing workspace preferences. The optional developer feature `Set-CodeSync.ps1` enables two-way publishing instead. If you previously enabled it, use `.\Set-CodeSync.ps1 -Disable` to return to pull-only updates.
+
+To switch an existing standard MSI desktop icon to the Python launcher on another PC, close FlowPilot and run this from the updated clone. It preserves the existing installed library. For an icon with a custom `--library` argument, substitute that exact home path.
+
+```powershell
+.\Run-Desktop.ps1 -DesktopShortcut -PrepareOnly -Library "$env:LOCALAPPDATA\FlowPilot\data\desktop-workspace.json"
+```
+
 #### Open the same source from the desktop and VS Code
 
 On a development PC, run this once after the home workspace exists. It sets the **FlowPilot** desktop icon to open this checkout through `Run-Desktop.ps1`. Add `-Library "D:\Example\desktop-workspace.json"` for a different existing home file.
@@ -50,7 +68,7 @@ On a development PC, run this once after the home workspace exists. It sets the 
 
 After editing or pulling code, close FlowPilot and reopen the icon to load the updated source and restore the last workspace. The launcher also checks for changed dependencies. The Start menu keeps opening the installed release. Open only one copy of a library at a time.
 
-Setup can create a missing icon or replace an installer shortcut pointing to the same library. Other shortcuts stay untouched. If an MSI puts the same library shortcut back, the next ordinary `.\Run-Desktop.ps1` launch repairs it. This setting is local to the Windows user and does not enable Git sync. To switch back, remove `%LOCALAPPDATA%\FlowPilot\source-shortcut.json` and copy the installed FlowPilot shortcut from the Start menu to the desktop.
+Setup can create a missing icon or replace an installer shortcut pointing to the same library. Other shortcuts stay untouched. If an MSI puts the same library shortcut back, the next ordinary `.\Run-Desktop.ps1` launch repairs it. This setting is local to the Windows user and does not enable two-way code sync. To switch back, remove `%LOCALAPPDATA%\FlowPilot\source-shortcut.json` and copy the installed FlowPilot shortcut from the Start menu to the desktop.
 
 #### Build a Windows package
 
@@ -91,13 +109,28 @@ Right-click your desktop shortcut and open **Properties**. A shortcut running th
 
 1. Sign in under **This computer**. Click **+** beside **Workspaces** on the left or choose **File → Create workspace…**.
 2. Enter just the name and click **Create workspace**. The empty workspace opens and appears in the sidebar with a check beside its name. It starts with your current theme.
-3. Click any name in **Workspaces** to switch immediately. You can also use the arrow keys and Enter. **File → Make active** and the **Switch workspace** picker also recognize workspaces linked to your current account.
+3. Click any name in **Workspaces** to switch immediately. You can also use the arrow keys and Enter, or choose **File → Make active**. Use **Switch workspace** to sign in with different credentials.
 
-Your username, password, recovery email and profile follow you across these workspaces. You administer the ones you create. Your permissions in the original workspace stay the same. Each workspace keeps separate collaborators, projects, attachments, display preferences and notification settings.
+For an independent administrator account, check **Use a separate workspace password** when creating a workspace. This option is required when creating from a linked workspace with its own password. Without it, new personal workspaces initially share the creator's login. Each workspace keeps separate collaborators, projects, attachments, display preferences and notification settings.
 
-Use **Switch workspace** at the bottom left or **File → Switch workspace…** for an independent workspace or a LAN connection. These still require their own sign-in even if the username matches. Imports create independent copies.
+### Change a password for one workspace
 
-On Windows, select **Remember sign-in and open automatically** when you sign in. Close FlowPilot with **×** or **File → Exit**. The next launch validates the saved credentials and opens your last workspace directly. A linked workspace can use the original sign-in without another saved copy of your password. An explicit `-Workspace` launch starts at the requested file.
+1. Open the workspace you want to change. An administrator can use **Workspace settings → General → Change password…**. Any signed-in user can click their profile picture and select **Change password**.
+2. Check the workspace name in the form. Enter the current password, enter the new one twice and choose **Save changes**.
+3. Only this workspace's password changes. Its other sessions expire. The current session stays open. Existing linked workspaces keep their previous passwords, profiles and permissions. Other saved passwords are left alone.
+4. To open a separately protected workspace, choose **Switch workspace** and enter the username and password for that workspace. Canceling the dialog keeps the current session open.
+
+Linked ownership and group permissions still apply after separation. Keep the whole library together for backups. Update installations that open the same files before separating passwords. Account format 4 stores each separate login under the original identity and the destination's permanent ID. Renaming a workspace does not change its password.
+
+### Sign in to a local library
+
+1. On **This computer**, enter your username and password. Startup and **Switch workspace** both keep workspace names off the sign-in screen. Use **Join via LAN** to connect to a network host.
+2. FlowPilot opens a matching workspace. The sidebar and **File → Make active** show your other workspaces and group access covered by that sign-in. You can switch among them directly.
+3. If the same username has different passwords, enter the password for the workspace you want. When several independent accounts use identical credentials, FlowPilot prefers the last active workspace if it matches, then the original workspace, then a matching library entry. Their permissions stay separate. Use distinct passwords to select independent accounts reliably.
+
+**Forgot password?** opens a separate form. If the library contains multiple workspaces, enter the exact workspace name there along with your username and recovery email. Only that workspace can issue and accept the reset code.
+
+On Windows, select **Remember sign-in and open automatically** when you sign in to also save the credentials. Close FlowPilot with **×** or **File → Exit**. The next launch validates the saved credentials and opens your last workspace directly. A linked workspace can use the original sign-in without another saved copy of your password. An explicit `-Workspace` launch starts at the requested file.
 
 **File → Sign out** returns to the login screen and disables automatic sign-in. Closing that screen leaves you signed out. To turn automatic opening back on, select the checkbox the next time you sign in.
 
@@ -105,14 +138,38 @@ The original file stays in place. New workspaces live in separate folders under 
 
 ### Manage users and move work as superuser
 
-Sign in locally as the first administrator of the original library and open **Edit → Superuser…**. Confirm your current FlowPilot password to open the window. This works from the original workspace and your linked workspaces. In older libraries, FlowPilot identifies the first remaining local administrator in the original account file. Other workspace administrators and LAN clients do not have library-wide access.
+Sign in locally as the first administrator of the original library. Open **Workspace settings → Workspace access → Manage access and ownership…** and confirm your FlowPilot password. The **Workspaces** tab opens for the whole library, including workspaces outside your personal list. **Edit → Superuser…** still opens the same administration window on **Users**. In older libraries FlowPilot identifies the first remaining local administrator in the original account file. Other workspace administrators and LAN clients have no library-wide access.
 
-- **Users** lists each sign-in once, with its original workspace. Check that column when usernames repeat. Add a user or edit their display name, recovery email and role. Usernames stay fixed. **Reset password** sets a replacement password, expires active sessions and invalidates pending codes. Resetting your own password returns you to sign-in.
-- **Workspaces** lets you transfer ownership to another user. The new owner gets administrator access and sees the workspace in their sidebar. The previous linked owner loses access. Existing local accounts keep their roles. If another account already uses the recipient's name there, the confirmation shows their new direct sign-in name. They can also switch from their original workspace as usual. Transferring the original workspace leaves library administration with the superuser.
+- **Users** lists each original account once. Check the original workspace when usernames repeat. Add a user or edit their display name, recovery email and role. Usernames stay fixed. **Reset password** changes the original workspace login only. It expires sessions there and invalidates pending codes. Resetting your own password returns you to sign-in.
+- To change individual permissions, select a workspace and open **Manage access…**. Check the accounts that may see and open it, then choose **Save access**. The owner and the original library's superuser are protected where listed. Unchecking an account blocks its local and LAN sessions for this workspace while preserving its credentials, role and other workspaces. Restoring access requires a fresh sign-in. Add a workspace login through **Users → Add user…** or **Workspace settings → Collaboration**.
+- To move a workspace, choose **New owner → Transfer ownership…** and confirm the recipient and their original workspace. The new owner gains administrator access and sees the workspace in their sidebar. The previous linked owner loses the owner grant but keeps any group permissions. For an independent previous owner, **Remove the previous owner’s access** starts checked. Clear it to retain their saved local login, subject to any group restrictions. The library superuser retains access to the original workspace. Other accounts keep their existing permissions. If the recipient's login is already taken, the success message gives their direct sign-in alias. Projects and files stay in place.
 - **Projects** lets you move a project and all its descendants into a workspace the recipient owns, or create one for them. The destination team can see the moved items, comments, attachments and referenced assignees. Internal scheduling links travel with the project. Resolve dependencies on items outside the project first. Conflicting work item keys are reassigned. The project opens at the destination root. Each workspace retains its own activity history.
-- **Delete user** requires confirmation. Transfer all their workspaces first. Deleting their login preserves projects, assignee records and activity. The superuser cannot delete their own account or change its role.
+- **Delete user** requires confirmation. Transfer all their workspaces and remove them from all groups first. Deleting their login preserves projects, assignee records and activity. The superuser cannot delete their own account or change its role.
 
 Use **Refresh** if someone has edited a selected record. Project moves save the destination before removing items from the source. If the computer loses power midway, check both workspaces for a complete copy before retrying.
+
+### Restrict a workspace to groups
+
+1. Sign in locally as the original library administrator. Open **Edit → Superuser…** and confirm your password.
+2. Choose **Groups → Create group…**, enter a name and select existing users. Check **Original workspace** when usernames repeat. Save the group. Creating a group alone grants no access.
+3. In **Workspaces**, select the destination and choose **Group access…**. Check **Restrict this workspace to selected groups**. Set a permission for each group that needs access. Leave the others at **No grant**.
+4. Choose **Preview access…** to check each person's login and effective permission, then **Save access**. Repeat for each workspace. The same group can have different permissions in different workspaces.
+
+For example, give **Design** Write, **Quality assurance** Read and **Reviewers** View in the same workspace. To onboard someone who only needs that workspace, add their account there through **Users → Add user…**, then select them in **Groups → Edit group…**.
+
+| Permission | What members can do |
+| --- | --- |
+| **View** | Browse work and comments on screen. FlowPilot hides document links and disables attachments, built-in exports, project sync and sending reports. |
+| **Read** | Also open documents, download attachments and use exports. The desktop shows the Viewer role. |
+| **Write** | Also create, edit and delete work, comment and manage documents. The desktop shows the Editor role. |
+
+The highest assigned permission wins. Groups never grant administration. Restricting a workspace suspends its saved individual roles, including other administrator roles. An explicitly blocked local login stays blocked in that workspace. The workspace owner keeps Admin access. The library superuser also keeps Admin access in the original workspace.
+
+Members who share a sign-in can open their original workspace and switch using the sidebar. For direct or LAN sign-in, use the current **Workspace login** from the preview and that workspace's password. New grants initially use the original password. Matching names may receive a suffix such as `.2`. Recheck the preview after membership changes. Use **Forgot password?** at the intended destination for a workspace-specific reset.
+
+**Groups → Edit group…** changes membership across every assigned workspace. Permissions are checked again on each request. Affected sessions must sign in again. To return to individual access, clear the restriction and confirm **Save access**. This restores previously allowed individual roles. Remove a group from all workspaces before deleting it.
+
+Update all desktop installations that open this library before using groups. Group settings use account format 3. Keep the original library and its workspaces together when backing up or restoring. These permissions apply to this desktop library and its LAN host. Other Project sync copies have separate accounts. Protect Windows folders and exported copies separately. View cannot prevent someone recording content they can see.
 
 ### Work in the desktop app
 
@@ -140,11 +197,15 @@ Use **Refresh** if someone has edited a selected record. Project moves save the 
 
 Keep your files in a project folder outside FlowPilot. Open the project with Enter or a double-click, then choose **Documents** immediately after **Progress Info**. **Edit project → Attachments** uses the same list.
 
+Choose **Track folder** to link the files directly inside a selected folder. FlowPilot checks it when the project opens and about every two seconds while it stays open, even on another project tab. It catches up when an unavailable drive returns. Subfolders, hidden files and common temporary downloads are skipped. **Change folder** selects a different location. **Stop tracking** leaves existing shortcuts and originals in place. Removing or relinking a shortcut keeps that path out of subsequent scans of the same tracked folder.
+
+Editors and administrators select a folder separately for each account, workspace and project on their device. Only file names and paths are shared with the project. Changing users or transferring ownership does not authorize scanning the previous user's folder. On an older LAN host without stable account identifiers, the folder choice lasts for the current session only.
+
 1. Click **Upload**, browse to the folder, press **Ctrl+A** to select all files and choose **Open**. You can also select individual files or drop them from Explorer. Each **Shortcut** stores only its display name and full path, so even large videos can be linked. Selecting a path again skips the duplicate.
 2. Click an underlined filename, or select the row and press **Enter**, to open the original in its default Windows application. Changes you save there affect the original. Search matches names and paths. FlowPilot does not launch executables or scripts from the list.
 3. Select the **Location** column to manage a shortcut without opening it. **Rename** changes its display name. **Relink** lets you choose a new location after moving or renaming the original. **Remove link** removes the shortcut from the project. These actions leave the original file untouched.
 
-The workspace, backups, exports and Project sync include the saved names and paths. Back up the external folder separately. Other workspace members can see the paths and need access to the same location to open the files. For a team, use a shared folder accessible at the same path on each PC. A relink updates the path for everyone.
+The workspace, backups, exports and Project sync include the saved names and paths. Back up the external folder separately. Members with Read or higher can see the paths and need access to the same location to open the files. For a team, use a shared folder accessible at the same path on each PC. A relink updates the path for everyone.
 
 Earlier uploads appear as **Stored copy**. These files remain in the attachment store and continue to be included in full exports and Project sync. Select a stored copy to **View** or **Download** it. To replace it with a shortcut, keep a copy in your external folder, link it, verify it opens, then delete only the row marked **Stored copy**. Editors and administrators manage this list. Viewers can open shortcuts and download stored copies.
 
@@ -170,7 +231,7 @@ For first-time setup, an authorized administrator can open **Email settings** in
 
 1. Open **This computer** and create the first administrator for the workspace. Administrators control accounts and settings. Editors manage projects, items, comments, and attachments. Viewers can read and download attachments.
 2. On the host, open **Workspace settings → Collaboration**. Add named accounts, then click **Share on LAN**. Give each user their credentials and share the displayed host IPv4 address, port, and fingerprint through a trusted channel.
-3. On other computers, select **Join LAN workspace** at sign-in. Choose a discovered host or enter its IPv4 address and port directly. Paste the fingerprint supplied by the host administrator, then sign in.
+3. On other computers, select **Join via LAN** at sign-in. Choose a discovered host or enter its IPv4 address and port directly. Paste the fingerprint supplied by the host administrator, then sign in.
 
 Clients refresh from the running host about once per second. The host serializes saves and rejects an edit made against an older revision so two users cannot silently overwrite one another. The default ports are TCP `45318` for the pinned TLS session and UDP `45319` for IPv4 discovery. Direct IP works when broadcast discovery is unavailable. If Windows prompts for network access, allow FlowPilot on the private network used by the team. Keep the host application open while others work. Use **Switch workspace** to reconnect or open a local workspace.
 
@@ -180,7 +241,7 @@ Click the **gear** beside **Switch workspace** at the bottom left or the **profi
 
 - Select **Choose file…** for a JPG or PNG, or **Camera…** for a live preview. If several cameras are connected, select one above the preview. Click **Take photo** to stop the camera and review the shot. Choose **Retake** to try again or **Use photo** to return to the profile.
 - Check the circular preview, then select **Save changes**. Both photo sources use a centered square up to 256 pixels wide. Camera frames stay in memory. Only the cropped photo is saved to your workspace account. Canceling the camera keeps your previous selection. **Remove** restores your initials. You can edit your display name without changing your sign-in name.
-- To update your recovery email or change your password, enter your current password. For a password change, select **Change password**, enter the new password twice and choose **Save changes**. Other sessions for this account expire. This session stays open and updates a matching saved sign-in on this computer.
+- To update your recovery email or change your password, enter your current password. After a workspace has its own password, its profile and recovery email can also be edited independently. Changes to a shared profile apply to other workspaces still using that sign-in.
 
 ### Remember sign-in and reset a password
 
@@ -189,7 +250,7 @@ Click the **gear** beside **Switch workspace** at the bottom left or the **profi
 - As administrator on the host, open **Workspace settings → Email & notifications**. Only the superuser can change the original library's email settings, which deliver superuser reset codes. Enter the sender email, SMTP host, encryption and port from your mail provider. Choose STARTTLS or TLS for recovery. If the provider requires authentication, enter the SMTP username and password or app password. Click **Save email settings**. Notification rules can stay off.
 - Windows Credential Manager stores the SMTP password separately for each workspace and relay. It stays out of exports. Leave the password blank to keep a saved credential for the same settings, or check **Remove saved password when saving** to clear it. The host can also supply `FLOWPILOT_SMTP_PASSWORD` as a fallback.
 - In a linked workspace, **Configure my recovery email service…** opens the original workspace's mail settings for an authorized administrator. Otherwise ask the original administrator to set up email. The linked workspace's own settings handle its local accounts and notifications. For LAN recovery, keep sharing active on the host.
-- Select **Forgot password?** on the applicable sign-in tab, enter your username and recovery email, and request a code. Enter the emailed code and choose a new password within 10 minutes. Then sign in with the new password. Active sessions for that account expire when the password changes.
+- Select **Forgot password?** for the exact local workspace or LAN host, enter your username and recovery email, and request a code. Enter the emailed code and choose a new password within 10 minutes. Each code works only for the workspace where it was requested. Only that workspace's password changes.
 
 ### Contact support
 

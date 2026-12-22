@@ -10,10 +10,11 @@ from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHeaderView, QHBoxLayout, QLineEdit, QTableWidgetItem, QVBoxLayout,
 )
 
+from ..attachments.folder_tracker import FolderTracker
 from ..attachments.preview_media import AUDIO, VIDEO
 from ..attachments.shortcuts import link_batches, locate_document, selected_links
 from ..attachments.widget import AttachmentPanel
-from ..controls import button, text_label
+from ..controls import ToolbarCaption, button, text_label
 from ..core.errors import WorkspaceError
 
 
@@ -33,17 +34,29 @@ class DocumentsView(AttachmentPanel):
     @param service Local or LAN attachment adapter for earlier stored copies.
     @param dispatch Write an action and return the updated workspace snapshot.
     @param reload_workspace Optional host callback to refresh the snapshot on demand.
+    @param folder_settings Optional per-user folder choices. Omit for nested item dialogs.
+    @param folder_access Check the host's live permission before discovery or writing.
     @param options AttachmentPanel settings including protected paths and edit permission.
     """
 
-    def __init__(self, service, *, dispatch=None, reload_workspace=None, **options):
+    def __init__(self, service, *, dispatch=None, reload_workspace=None, folder_settings=None,
+                 folder_access=lambda: True, **options):
         self._dispatch = dispatch
         self._reload_workspace = reload_workspace
+        self._tracker = None
+        self._folder_access = folder_access
         self._link_mode = True
         self._links = []
         self._stored = []
         self._last_open = (None, 0)
         super().__init__(service, **options)
+        if folder_settings is not None and self._can_edit and dispatch is not None:
+            self._tracker = FolderTracker(
+                folder_settings, lambda links: self._save_links("addDocumentLinks", links=links),
+                self._tracking_allowed, self._protected_paths, parent=self,
+            )
+            self._tracker.status_changed.connect(self._folder_status)
+            self.hint.setText("Choose a folder to link its files automatically. Workspace members can see names and paths.")
         self.setAcceptDrops(self._can_edit)
         self.table.cellClicked.connect(self._click_name)
         for key, command in (("F2", self.rename_button), ("Delete", self.remove_button)):
@@ -76,14 +89,30 @@ class DocumentsView(AttachmentPanel):
         self.search.setPlaceholderText("Search by file name or path")
         self.search.setAccessibleName("Search documents")
         self.search.textChanged.connect(self._filter_files)
+        self.folder_button = button("Track folder")
+        self.folder_button.setToolTip("Link existing and new files in this folder only. Subfolders are excluded.")
+        self.folder_button.clicked.connect(self._choose_folder)
+        self.folder_button.hide()
         top = QHBoxLayout()
         top.addWidget(self.add_button)
+        top.addWidget(self.folder_button)
         top.addWidget(self.search, 1)
         top.addWidget(self.refresh_button)
         layout.insertLayout(0, top)
         self.hint = text_label("Upload saves only names and paths. Click an underlined name to open the original.", "muted")
         self.hint.setWordWrap(True)
-        layout.insertWidget(1, self.hint)
+        self.folder_caption = ToolbarCaption()
+        self.folder_caption.setAccessibleName("Tracked document folder")
+        self.folder_caption.hide()
+        self.stop_button = button("Stop tracking")
+        self.stop_button.setToolTip("Forget the folder on this device. Existing links and original files stay in place.")
+        self.stop_button.clicked.connect(self._stop_tracking)
+        self.stop_button.hide()
+        info = QHBoxLayout()
+        info.addWidget(self.hint, 1)
+        info.addWidget(self.folder_caption, 1)
+        info.addWidget(self.stop_button)
+        layout.insertLayout(1, info)
         self.count_label = text_label("", "muted")
         footer = QHBoxLayout()
         footer.addWidget(self.count_label, 1)
@@ -109,11 +138,15 @@ class DocumentsView(AttachmentPanel):
         item_id = item["id"] if item else None
         links = item.get("documentLinks", []) if item else []
         link_mode = item is None or item["kind"] == "project" or bool(links)
+        if self._tracker:
+            project = item if item and item["kind"] == "project" else None
+            self.folder_button.setVisible(project is not None)
+            self._tracker.load(project)
         if item_id == self._item_id and links == self._links and self._link_mode == link_mode:
             return
         self._links = links
         self._link_mode = link_mode
-        self.hint.setVisible(link_mode)
+        self.hint.setVisible(link_mode and self.folder_caption.isHidden())
         self.add_button.setText("Upload" if link_mode else "Add files…")
         self.add_button.setToolTip("Choose files to link. Press Ctrl+A to select all files." if link_mode
                                    else "Attach copies of the selected files to this item")
@@ -124,9 +157,42 @@ class DocumentsView(AttachmentPanel):
         else:
             self._render(self._stored)
 
+    def set_tracking_active(self, active):
+        """! Keep the project tracker independent of visibility of the Documents tab."""
+        if self._tracker:
+            self._tracker.set_active(active)
+
+    def _tracking_allowed(self):
+        # A background write would make a modal editor's revision stale.
+        return (self._can_edit and self._folder_access() and not self._choosing
+                and QApplication.activeModalWidget() is None)
+
+    def _choose_folder(self):
+        """! Only a deliberate picker selection can authorize enumerating a folder."""
+        if not self._tracker or not self._tracking_allowed():
+            return
+        item_id = self._item_id
+        selected = self._choose(lambda: QFileDialog.getExistingDirectory(self, "Track project document folder"))
+        if selected and item_id == self._item_id:
+            self._tracker.choose(selected, self._links)
+
+    def _stop_tracking(self):
+        if self._tracker:
+            self._tracker.choose("", self._links)
+
+    def _folder_status(self, folder, message):
+        self.folder_button.setText("Change folder" if folder else "Track folder")
+        self.stop_button.setVisible(bool(folder))
+        self.folder_caption.setVisible(bool(folder or message))
+        self.hint.setVisible(self._link_mode and not (folder or message))
+        compact = message or f"Tracking  ·  {Path(folder).name or folder}"
+        self.folder_caption.set_caption("  ·  ".join(filter(None, (message or "Tracking", folder))), compact)
+
     def _manual_refresh(self):
         if self._reload_workspace:
             self._reload_workspace()
+        if self._tracker:
+            self._tracker.refresh()
         if self._service is not None:
             super()._manual_refresh()
 
@@ -185,6 +251,9 @@ class DocumentsView(AttachmentPanel):
         show_links = shortcut or (record is None and self._link_mode)
         free = self._operation is None
         editable = self._can_edit and self._dispatch is not None
+        tracking = self._tracker is not None and self._folder_access() and self._item_id is not None
+        self.folder_button.setEnabled(tracking)
+        self.stop_button.setEnabled(tracking)
         if self._link_mode:
             self.add_button.setEnabled(free and editable and self._item_id is not None)
         self.refresh_button.setEnabled(free and self._item_id is not None)

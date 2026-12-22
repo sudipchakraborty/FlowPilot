@@ -7,6 +7,7 @@ from queue import Empty, SimpleQueue
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QMessageBox, QToolButton
 
+from ..collaboration.accounts import authorize
 from ..core import WorkspaceError
 from .credentials import GitHubCredentials
 from .dialog import SyncDialog
@@ -14,9 +15,13 @@ from .engine import SyncConfig, SyncEngine, state_directory
 from .remote import GitHubRemote
 
 
-def _sync(engine, notify, **options):
+def _sync(engine, notify, repository, **options):
     """! Operate entirely outside Qt so an exit check can finish after window destruction."""
     try:
+        # A queued sync may outlive a permission change or the window that scheduled it.
+        account = getattr(repository, "account", None)
+        if account is not None:
+            authorize(account.role, "export")
         return engine.run(notify, **options), ""
     except WorkspaceError as error:
         return None, str(error)
@@ -142,7 +147,7 @@ class SyncController(QObject):
     def _submit(self, **options):
         queued = self.busy
         self.check.setEnabled(False)
-        self.job = self.executor.submit(_sync, self.engine, self.messages.put, **options)
+        self.job = self.executor.submit(_sync, self.engine, self.messages.put, self.window.repository, **options)
         self.poll.start(100)
         if not queued:
             self._report("Starting project sync…")
@@ -199,6 +204,14 @@ class SyncController(QObject):
             self.shutdown()
             self.close_ready.emit(warning)
 
+    def revoke(self):
+        """! Stop scheduling transfers once the current workspace session is revoked."""
+        self.closing = True
+        self.check.setEnabled(False)
+        self.settings_action.setEnabled(False)
+        self.status.hide()
+        self.shutdown()
+
     def shutdown(self):
         """! End polling and queue a final comparison if the window didn't request one.
 
@@ -211,5 +224,5 @@ class SyncController(QObject):
         self.timer.stop()
         self.poll.stop()
         if self.engine and not self.closing:
-            self.executor.submit(_sync, self.engine, lambda _: None)
+            self.executor.submit(_sync, self.engine, lambda _: None, self.window.repository)
         self.executor.shutdown(wait=False)

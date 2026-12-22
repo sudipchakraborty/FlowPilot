@@ -52,7 +52,6 @@ class UpdateUiTests(unittest.TestCase):
         if show:
             window.show()
         self.action, = menu.actions()
-        self.assertIn("Check for updates", self.action.text())
         return window
 
     def wait_for(self, condition):
@@ -71,6 +70,7 @@ class UpdateUiTests(unittest.TestCase):
 
     def test_check_after_show_once_and_defer_prompt_until_editing_finishes(self):
         first = self.attach(show=False)
+        self.assertIn("Check for updates", self.action.text())
         QTest.qWait(50)
         self.check.assert_not_called()
         first.show()
@@ -95,12 +95,14 @@ class UpdateUiTests(unittest.TestCase):
         self.choose("Later")
         self.assertEqual(self.check.call_count, 2)
 
-    def test_source_build_explains_how_to_update_without_network(self):
+    def test_source_build_reports_startup_status_without_requesting_an_exe(self):
         with patch.object(ui, "_packaged", return_value=False):
             self.attach()
+            self.assertIn("Source update status", self.action.text())
             QTest.qWait(50)
             self.action.trigger()
-            self.assertIn("Windows", self.message().text())
+            self.assertIn("Git", self.message().text())
+            self.assertNotIn("packaged Windows app", self.message().text())
         self.check.assert_not_called()
         self.download.assert_not_called()
 

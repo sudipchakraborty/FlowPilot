@@ -82,7 +82,7 @@ class UpdateController(QObject):
         if activity and self._check.running:
             activity(_CHECKING)
         window.destroyed.connect(self._forget)
-        self._action = help_menu.addAction("Check for updates…")
+        self._action = help_menu.addAction("Check for updates…" if _packaged() else "Source update status…")
         self._action.triggered.connect(self._request)
         self._action.setEnabled(not (self._check.running or self._install.running))
         if self._startup or self._pending:
@@ -143,7 +143,15 @@ class UpdateController(QObject):
     def _request(self):
         self._startup = False
         if not _packaged():
-            self._message("This is a source build. Run the packaged Windows app to receive automatic updates.")
+            from ..paths import resource_root
+            from ..source_sync import enabled
+            from ..source_updates import status_message
+            root = resource_root()
+            if enabled(root):
+                self._message("Two-way Git code sync is enabled. FlowPilot checks for updates before sign-in "
+                              "and can publish local code changes automatically.")
+            else:
+                self._message(status_message(root))
         elif not self._pending:
             self._start_check(manual=True)
 

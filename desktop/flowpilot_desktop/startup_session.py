@@ -15,7 +15,7 @@ def local_scope(path):
     return "local:" + os.path.normcase(str(path))
 
 
-def _account_key(library, path, account):
+def account_key(library, path, account):
     """! A new account reusing a deleted username must not inherit automatic access."""
     owner = library.accounts(path).identity(account, library.identifier(path))
     return sha256(f"{owner.workspace}\0{owner.username}\0{owner.identity}".encode()).hexdigest()
@@ -69,10 +69,14 @@ class StartupSession:
                 target = lan_target(workspace)
                 if target:
                     route = {"kind": "lan", "target": target, "username": workspace.account.username}
+                    # A group login can move to a different person when membership changes.
+                    scope = getattr(workspace, "document_scope", None)
+                    if scope is not None:
+                        route["documentScope"] = scope
             else:
                 key = self.library.identifier(workspace.data_path)
                 try:
-                    identity = _account_key(self.library, workspace.data_path, workspace.account)
+                    identity = account_key(self.library, workspace.data_path, workspace.account)
                 except (OSError, WorkspaceError):
                     identity = None
                 if identity and remembered:
@@ -81,6 +85,53 @@ class StartupSession:
                     route = {**self._active, "workspace": key}
         self._save(route)
         self.autofill = bool(route)
+
+    def password_changed(self, workspace, username, password):
+        """! Refresh the opted-in login at the password change destination only.
+
+        A linked workspace may have opened with another workspace's credentials.
+        When its password becomes independent, keep the opt-in by moving the
+        startup route to this workspace's own vault entry. Leave the source intact.
+
+        @param workspace Session that successfully changed its password.
+        @param username Login at this destination, including any local alias.
+        @param password New password, sent only to the vault.
+        """
+        route = self._active
+        if not route or self.vault is None or not self.vault.available:
+            return
+        switched = False
+        if getattr(workspace, "is_remote", False):
+            if (route.get("target") != lan_target(workspace) or route.get("username") != username
+                    or route.get("documentScope") != getattr(workspace, "document_scope", None)):
+                return
+            scope = f"lan:{workspace.fingerprint}"
+        else:
+            if route.get("workspace") != self.library.identifier(workspace.data_path):
+                return
+            try:
+                actor = workspace.account
+                identity = account_key(self.library, workspace.data_path, actor)
+                if actor.username != username or identity != route["account"]:
+                    return
+            except WorkspaceError as error:
+                raise OSError("Could not verify the saved sign-in.") from error
+            scope = local_scope(workspace.data_path)
+            switched = route["credential"] != route["workspace"]
+
+        try:
+            saved = self.vault.load(scope)
+            # Only a remembered switch can create an entry in an empty slot.
+            if ((saved is None and not switched)
+                    or (saved is not None and saved[0].casefold() != username.casefold())):
+                self.sign_out()
+                return
+            self.vault.save(scope, username, password)
+        except OSError:
+            self.sign_out()
+            raise
+        if switched:
+            self._save({**route, "credential": route["workspace"]})
 
     def resume(self, path, services, *, explicit=False, wait_for=None):
         """! Return a freshly authenticated (workspace, local services) pair or None.
@@ -100,7 +151,8 @@ class StartupSession:
         key = self.library.identifier(path)
         if route is not None:
             if route.get("kind") == "lan" and not explicit:
-                session = resume_lan(route.get("target"), self.vault, route.get("username"))
+                session = resume_lan(route.get("target"), self.vault, route.get("username"),
+                                     document_scope=route.get("documentScope"))
                 if session:
                     self._active = route
                     return session, None
@@ -121,7 +173,7 @@ class StartupSession:
         if not isinstance(saved, tuple) or len(saved) != 2:
             return None
         account = self.library.accounts(source).authenticate(*saved)
-        identity = _account_key(self.library, source, account)
+        identity = account_key(self.library, source, account)
         if route is not None and identity != route.get("account"):
             return None
         local = services(path)

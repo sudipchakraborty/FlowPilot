@@ -38,9 +38,10 @@ class ItemNotes(QWidget):
 
     @param items Callable returning the host's latest committed items.
     @param write Action callback returning true on success, or None for read-only use.
+    @param can_copy Permit copying selected lines to the clipboard.
     """
 
-    def __init__(self, items, write=None, parent=None):
+    def __init__(self, items, write=None, parent=None, *, can_copy=True):
         super().__init__(parent)
         self._items = items
         self._write = write
@@ -48,7 +49,7 @@ class ItemNotes(QWidget):
         self._shown = None
         self._checking = False
         self.history = CommentHistory(
-            self._save_check if write else None, reorder=self._reorder if write else None,
+            self._save_check if write else None, reorder=self._reorder if write else None, can_copy=can_copy,
         )
         if write:
             self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
