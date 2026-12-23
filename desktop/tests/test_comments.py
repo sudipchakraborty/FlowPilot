@@ -4,13 +4,14 @@ import os
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QDate, QPoint, Qt
 from PySide6.QtGui import QContextMenuEvent, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu, QPushButton, QTextEdit, QToolButton
 
 from flowpilot_desktop.core import WorkspaceError, apply_action
 from flowpilot_desktop.editor import ItemDialog
+from flowpilot_desktop.editor.note_delegate import DATE_ROLE
 from tests.test_core import perform, seed_data, work_item
 
 
@@ -88,6 +89,24 @@ class CommentTests(unittest.TestCase):
                            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier)
         self.assertEqual([row['body'] for row in self.snapshot['items'][0]['comments']], ['Ready'])
 
+    def test_fresh_date_follows_the_local_day_across_midnight_except_for_a_chosen_date(self):
+        with patch('flowpilot_desktop.editor.comments.QDate', wraps=QDate) as clock:
+            clock.currentDate.return_value = QDate(2026, 12, 23)
+            dialog = self.open_comments()
+            composer = dialog.notes.composer
+            self.assertEqual(composer.date_field.editor.text(), '23.12.2026')
+            dialog.comment.setPlainText('Late draft')
+            clock.currentDate.return_value = QDate(2026, 12, 24)
+            dialog.post_button.click()
+            self.assertEqual(composer.date_field.editor.text(), '24.12.2026')
+            composer.date_field.editor.setText('17.12.2026')
+            clock.currentDate.return_value = QDate(2026, 12, 25)
+            dialog.comment.setPlainText('Backdated')
+            dialog.post_button.click()
+            self.assertEqual([note['noteDate'] for note in self.snapshot['items'][0]['comments']],
+                             ['2026-12-24', '2026-12-17'])
+            self.assertEqual(composer.date_field.editor.text(), '25.12.2026')
+
     def test_post_limit_includes_utf16_and_list_markers(self):
         dialog = self.open_comments()
         dialog.comment.setPlainText('😀' * 1997)
@@ -130,6 +149,42 @@ class CommentTests(unittest.TestCase):
         row, = history.findItems(text, Qt.MatchFlag.MatchExactly)
         self.assertGreater(history.visualItemRect(row).height(), history.fontMetrics().height() * 3)
         self.assertEqual(history.horizontalScrollBar().maximum(), 0)
+
+    def test_sublist_rows_keep_their_depth_in_editors_checkbox_hits_and_plain_copy(self):
+        body = '1. Parent\n\t1.1. Child\n\t\t- [ ] Check\n\t- Topic\n2. Last'
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', noteDate='2026-12-23', body=body)
+        history = self.open_comments().comments
+        self.assertEqual([history.item(i).text() for i in range(5)],
+                         ['1. Parent', '1.1. Child', 'Check', '•  Topic', '2. Last'])
+        history.selectAll()
+        self.assertEqual(history.selected_plain_text(), '1. Parent\n\t1.1. Child\n\t\tCheck\n\t•  Topic\n2. Last')
+        self.assertEqual(history.item(0).data(DATE_ROLE)[0], '23.12.2026:')
+        history.setCurrentRow(1)
+        history.editItem(history.currentItem())
+        editor = history.indexWidget(history.currentIndex())
+        self.assertEqual(editor.text(), 'Child')
+        left = history.itemDelegate()._margins(history.item(1).data(DATE_ROLE))[0]
+        self.assertGreater(editor.x(), left + 12)
+        QTest.keyClick(editor, Qt.Key.Key_Escape)
+        row = history.item(2)
+        x = history.itemDelegate()._margins(row.data(DATE_ROLE), 2)[0]
+        y = history.visualItemRect(row).center().y()
+        QTest.mouseClick(history.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(left + 13, y))
+        self.assertEqual(row.checkState(), Qt.CheckState.Unchecked)
+        QTest.mouseClick(history.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(x + 13, y))
+        self.assertEqual(row.checkState(), Qt.CheckState.Checked)
+        self.assertEqual(self.snapshot['items'][0]['comments'][0]['body'], body.replace('[ ]', '[x]'))
+
+    def test_nested_long_identifier_wraps_in_the_undated_history_for_viewers(self):
+        text = 'Child' * 100
+        self.snapshot = perform(self.snapshot, 'addComment', id='first', body='Parent\n\t' + text)
+        history = self.open_comments(can_edit=False).comments
+        row = history.item(2)
+        self.assertEqual(row.text(), text)
+        self.assertGreater(history.visualItemRect(row).height(), history.fontMetrics().height() * 2)
+        self.assertEqual(history.horizontalScrollBar().maximum(), 0)
+        history.setCurrentRow(2)
+        self.assertEqual(history.selected_plain_text(), '\t' + text)
 
     def checklist_row(self, dialog):
         matches = dialog.comments.findItems('Test latch', Qt.MatchFlag.MatchExactly)
@@ -334,8 +389,7 @@ class CommentTests(unittest.TestCase):
     def destinations(self, history, row):
         menu = self.comment_menu(history, row)
         self.assertIsInstance(menu, QMenu)
-        move, = menu.actions()
-        self.assertEqual(move.text(), 'Move to project')
+        move = next(action for action in menu.actions() if action.text() == 'Move to project')
         menu.setActiveAction(move)
         QTest.keyClick(menu, Qt.Key.Key_Right)
         projects = self.app.activePopupWidget()
@@ -371,7 +425,10 @@ class CommentTests(unittest.TestCase):
 
         self.snapshot = perform(self.snapshot, 'addComment', id='first', body='Text\n\n- [ ] Test latch')
         viewer = self.open_comments(can_edit=False)
-        self.assertIsNone(self.comment_menu(viewer.comments, self.checklist_row(viewer)))
+        menu = self.comment_menu(viewer.comments, self.checklist_row(viewer))
+        self.assertTrue(any(action.text() == 'Copy' for action in menu.actions()))
+        self.assertFalse(any(action.text() == 'Move to project' for action in menu.actions()))
+        menu.close()
         viewer.close()
         dialog = self.open_comments(dispatch=reject)
         history = dialog.comments

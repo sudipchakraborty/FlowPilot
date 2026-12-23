@@ -8,8 +8,8 @@ from tempfile import TemporaryDirectory
 from flowpilot_desktop.collaboration import AccountStore
 from flowpilot_desktop.collaboration.accounts import permits
 from flowpilot_desktop.collaboration.workspace import LocalWorkspace
-from flowpilot_desktop.core import JsonWorkspaceRepository, WorkspaceError, validate_snapshot
-from flowpilot_desktop.core.document_links import path_key, validate_document_path
+from flowpilot_desktop.core import JsonWorkspaceRepository, RevisionConflict, WorkspaceError, validate_snapshot
+from flowpilot_desktop.core.document_links import change_document_links, path_key, validate_document_path
 from tests.test_core import perform, seed_data
 
 
@@ -50,6 +50,53 @@ class DocumentLinksTests(unittest.TestCase):
         self.assertEqual(removed["items"][0]["documentLinks"], [_SHARED])
         self.assertEqual(saved["items"][0]["documentLinks"], [_MOVIE, _SHARED])
         validate_snapshot(removed)
+
+    def test_bulk_removal_preserves_order_and_records_one_activity(self):
+        lower = {"name": "doc.pdf", "path": "/project/doc.pdf"}
+        upper = {"name": "Doc.pdf", "path": "/project/Doc.pdf"}
+        links = [_MOVIE, upper, lower, _SHARED]
+        saved = perform(seed_data(), "addDocumentLinks", id="first", links=links)
+        result = perform(saved, "removeDocumentLinks", id="first", paths=[lower["path"], "d:/project files/VISIT.MP4"])
+        self.assertEqual(result["items"][0]["documentLinks"], [upper, _SHARED])
+        self.assertEqual(saved["items"][0]["documentLinks"], links)
+        event, *earlier = result["activity"]
+        self.assertEqual(earlier, saved["activity"])
+        self.assertEqual(event["detail"], "Removed 2 document shortcuts.")
+        self.assertEqual(event["itemId"], "first")
+        validate_snapshot(result)
+
+    def test_bulk_removal_rejects_invalid_duplicate_or_missing_paths_before_any_change(self):
+        links = [_MOVIE, _SHARED]
+        item = {"kind": "project", "documentLinks": links.copy()}
+        path = _MOVIE["path"]
+        for bad in (None, [], path, [None], [path, 1], [path, "../relative"], [path, path.upper()],
+                    [path, "D:/missing.pdf"]):
+            with self.subTest(paths=bad):
+                with self.assertRaises(WorkspaceError):
+                    change_document_links(item, {"type": "removeDocumentLinks", "paths": bad})
+                self.assertEqual(item["documentLinks"], links)
+
+    def test_bulk_removal_enforces_access_and_one_revision_for_all_shortcuts(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = root / "project.json"
+        snapshot = perform(seed_data(), "addDocumentLinks", id="first", links=[_MOVIE, _SHARED])
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        repository = JsonWorkspaceRepository(path, None)
+        accounts = AccountStore(root / "accounts.json")
+        owner = accounts.bootstrap("owner", "disposable password")
+        sessions = {}
+        for role in ("viewer", "editor"):
+            accounts.save_account(owner, role, role, "disposable password")
+            sessions[role] = LocalWorkspace(repository, accounts, accounts.authenticate(role, "disposable password"))
+        action = {"type": "removeDocumentLinks", "id": "first", "paths": [_MOVIE["path"], _SHARED["path"]]}
+        with self.assertRaisesRegex(WorkspaceError, "permission"):
+            sessions["viewer"].apply_action(action, 0)
+        removed = sessions["editor"].apply_action(action, 0)
+        self.assertEqual(removed["revision"], 1)
+        self.assertEqual(removed["activity"][0]["actor"], "editor")
+        self.assertEqual(repository.read()["items"][0]["documentLinks"], [])
+        with self.assertRaises(RevisionConflict):
+            sessions["editor"].apply_action(action, 0)
 
     def test_kind_change_keeps_existing_links_manageable(self):
         with self.assertRaises(WorkspaceError):
@@ -92,7 +139,8 @@ class DocumentLinksTests(unittest.TestCase):
             validate_snapshot(duplicate)
 
     def test_only_editors_can_change_links_and_repeating_an_add_keeps_the_original_author(self):
-        for command in ("addDocumentLinks", "renameDocumentLink", "removeDocumentLink", "relinkDocument"):
+        for command in ("addDocumentLinks", "renameDocumentLink", "removeDocumentLink", "removeDocumentLinks",
+                        "relinkDocument"):
             self.assertTrue(permits("admin", command))
             self.assertTrue(permits("editor", command))
             self.assertFalse(permits("viewer", command))

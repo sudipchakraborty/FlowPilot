@@ -391,7 +391,7 @@ class LanWorkspaceHost:
         identity = self._accounts.identity(actor, "").identity
         scope = hashlib.sha256(("document folders\0" + identity).encode()).hexdigest()
         return {"token": self._sessions.add(workspace), "account": _public(actor, include_profile=True),
-                "documentScope": scope}
+                "documentScope": scope, "formattedProjectNotes": True}
 
     def _recover(self, address, route, payload):
         recovery = self._password_recovery

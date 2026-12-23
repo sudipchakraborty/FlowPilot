@@ -24,6 +24,20 @@ def _protocol_error() -> WorkspaceError:
     return WorkspaceError("The FlowPilot host returned an invalid response.", code="invalid_host_response", status=502)
 
 
+def _needs_formatted_notes(action):
+    """! Older hosts silently interpret pending tasks as plain progress comments."""
+    if not isinstance(action, dict):
+        return False
+    if action.get("noteField", "comments") != "comments" or "styles" in action or "lineStyles" in action:
+        return True
+    if action.get("type") == "changeComments" and isinstance(action.get("changes"), list):
+        return any(isinstance(change, dict) and isinstance(change.get(field), dict) and "styles" in change[field]
+                   for change in action["changes"] for field in ("before", "after"))
+    if action.get("type") == "importComments" and isinstance(action.get("comments"), list):
+        return any(isinstance(note, dict) and "styles" in note for note in action["comments"])
+    return False
+
+
 def normalize_fingerprint(fingerprint: str) -> str:
     """! Return the canonical SHA-256 pin used for verification and credential lookup."""
     pin = re.sub(r"[\s:]", "", fingerprint.lower()) if isinstance(fingerprint, str) else ""
@@ -111,6 +125,7 @@ class RemoteWorkspace:
     def __init__(self, transport: _PinnedTransport, account: Account, token: str):
         self._transport = transport
         self._token = token
+        self._formatted_notes = False
         self.account = account
         self.host = transport.host
         self.port = transport.port
@@ -128,6 +143,7 @@ class RemoteWorkspace:
         if not isinstance(response, dict) or not isinstance(response.get("token"), str) or not response["token"]:
             raise _protocol_error()
         session = cls(transport, _account_from_json(response.get("account")), response["token"])
+        session._formatted_notes = response.get("formattedProjectNotes") is True
         scope = response.get("documentScope")
         # Older hosts cannot distinguish a recreated account. Limit tracking
         # preferences to this session until the host supports stable identities.
@@ -191,6 +207,8 @@ class RemoteWorkspace:
 
     def apply_action(self, action: dict, expected_revision: int):
         """! Submit an operation for host-side authorization and concurrency control."""
+        if not self._formatted_notes and _needs_formatted_notes(action):
+            raise WorkspaceError("Update FlowPilot on the host and reconnect to save formatted notes or pending tasks.")
         snapshot = self._request("/actions", {"action": action, "expectedRevision": expected_revision})
         validate_snapshot(snapshot)
         return snapshot

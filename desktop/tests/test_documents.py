@@ -11,9 +11,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from PySide6.QtCore import QMimeData, QPoint, QSettings, QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QContextMenuEvent, QDesktopServices, QDragEnterEvent, QDropEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox
 
 from flowpilot_desktop.app import WorkspaceWindow
 from flowpilot_desktop.attachments.store import AttachmentStore, attachment_root
@@ -93,7 +93,7 @@ class DocumentsTests(unittest.TestCase):
         self.assertEqual(len(initial_names), 1)
         return initial_names[0]
 
-    def remove(self, view, allow):
+    def remove(self, view, allow, menu=None):
         def respond():
             dialog = self.app.activeModalWidget()
             if isinstance(dialog, QMessageBox):
@@ -109,17 +109,171 @@ class DocumentsTests(unittest.TestCase):
 
         prompts = []
         QTimer.singleShot(0, view, respond)
-        view.remove_button.click()
+        if menu is None:
+            view.remove_button.click()
+        else:
+            action = next(a for a in menu.actions() if a.text() == "Remove")
+            self.assertTrue(action.isEnabled())
+            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
         self.wait_ready(view)
         self.assertEqual(len(prompts), 1)
         question, default = prompts[0]
         self.assertEqual(default, QMessageBox.StandardButton.Cancel)
         return question
 
-    def test_project_only_tab_follows_progress_and_view_menu_selection_restores(self):
+    def document_menu(self, view, row):
+        """! Simulate right-click and the context event normally supplied by Windows."""
+        viewport = view.table.viewport()
+        point = view.table.visualItemRect(view.table.item(row, 0)).center()
+        QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=point)
+        if self.app.activePopupWidget() is None:
+            event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, viewport.mapToGlobal(point))
+            self.app.sendEvent(viewport, event)
+        return self.app.activePopupWidget()
+
+    @staticmethod
+    def selected_names(view):
+        return sorted(index.data() for index in view.table.selectionModel().selectedRows())
+
+    def test_drag_and_ctrl_click_filenames_select_rows_without_launching_a_shortcut(self):
+        files = [self.folder / f"Plan-{i}.pdf" for i in range(4)]
+        for path in files:
+            path.touch()
+        view = self.open_view(self.window())
+        self.choose(view, *files)
+        table = view.table
+        points = [table.visualItemRect(table.item(i, 0)).center() for i in range(4)]
+        QTest.mousePress(table.viewport(), Qt.MouseButton.LeftButton, pos=points[0])
+        QTest.mouseMove(table.viewport(), points[2])
+        QTest.mouseRelease(table.viewport(), Qt.MouseButton.LeftButton, pos=points[2])
+        self.wait_ready(view)
+        self.assertEqual(self.selected_names(view), [path.name for path in files[:3]])
+        for control in (view.open_button, view.rename_button, view.save_button, view.relink_button):
+            self.assertFalse(control.isEnabled())
+        self.assertTrue(view.remove_button.isEnabled())
+        menu = self.document_menu(view, 1)
+        self.assertIsInstance(menu, QMenu)
+        self.assertEqual(self.selected_names(view), [path.name for path in files[:3]])
+        self.assertTrue({"Remove", "Sync with folder"} <= {a.text() for a in menu.actions() if a.isEnabled()})
+        menu.close()
+        for i in (1, 2, 3):
+            QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, points[i])
+            self.wait_ready(view)
+        self.assertEqual(self.selected_names(view), [files[0].name, files[3].name])
+        self.launch.assert_not_called()
+
+    def test_drag_across_the_empty_space_below_documents_selects_through_the_last_file(self):
+        view = self.open_view(self.window())
+        files = [self.folder / name for name in ("A.pdf", "B.pdf", "C.pdf")]
+        self.choose(view, *files)
+        table = view.table
+        first = table.visualItemRect(table.item(0, 0)).center()
+        blank = QPoint(first.x(), table.viewport().height() - 10)
+        self.assertEqual(table.rowAt(blank.y()), -1)
+        for start, end in ((first, blank), (blank, first)):
+            table.clearSelection()
+            QTest.mousePress(table.viewport(), Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(table.viewport(), end)
+            QTest.mouseRelease(table.viewport(), Qt.MouseButton.LeftButton, pos=end)
+            self.assertEqual(self.selected_names(view), ["A.pdf", "B.pdf", "C.pdf"])
+        self.launch.assert_not_called()
+
+    def test_ctrl_a_and_menu_remove_only_visible_shortcuts_and_stored_copies_after_confirmation(self):
+        self.store.add("first", "Review-copy.pdf", b"remove")
+        keep = self.store.add("first", "Other-copy.pdf", b"stay")
+        files = [self.folder / name for name in ("Review-A.pdf", "Other.pdf", "Review-B.pdf")]
+        for path in files:
+            path.write_bytes(b"original")
+        view = self.open_view(self.window())
+        self.choose(view, *files)
+        view.table.setFocus()
+        QTest.keyClick(view.table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(len(self.selected_names(view)), 5)
+        view.search.setText("Review-")
+        QTest.keyClick(view.table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        expected = ["Review-A.pdf", "Review-B.pdf", "Review-copy.pdf"]
+        self.assertEqual(self.selected_names(view), expected)
+        for allow in (False, True):
+            menu = self.document_menu(view, 2)
+            self.assertIsInstance(menu, QMenu)
+            self.assertEqual(self.selected_names(view), expected)
+            question = self.remove(view, allow, menu)
+            self.assertIn("shortcut", question.lower())
+            self.assertIn("stored", question.lower())
+            if not allow:
+                self.assertEqual(len(self.links()), 3)
+                self.assertEqual(len(self.store.list("first")), 2)
+        view.search.clear()
+        self.assertEqual(self.links(), [{"name": files[1].name, "path": str(files[1])}])
+        self.assertEqual(self.store.list("first"), [keep])
+        self.assertCountEqual(self.names(view), ["Other.pdf", "Other-copy.pdf"])
+        self.assertEqual([path.read_bytes() for path in files], [b"original"] * 3)
+        self.launch.assert_not_called()
+
+    def test_refresh_keeps_selected_ids_and_change_during_confirmation_cancels_removal(self):
+        self.store.add("first", "Stored.txt", b"stay")
+        view = self.open_view(self.window())
+        self.choose(view, self.folder / "Linked.txt")
+        view.table.selectAll()
+        self.store.add("first", "Incoming.txt", b"new")
+        view.refresh()
+        self.wait_ready(view)
+        self.assertEqual(self.selected_names(view), ["Linked.txt", "Stored.txt"])
+
+        def change_selection(*_):
+            view.table.selectAll()
+            return True
+
+        with patch.object(view, "_ask_remove", side_effect=change_selection):
+            view.remove_button.click()
+        self.wait_ready(view)
+        self.assertIn("selection changed", view.status.text())
+        self.assertEqual(len(self.links()), 1)
+        self.assertEqual(len(self.store.list("first")), 2)
+
+    def test_failed_batch_stops_at_first_error_and_refreshes_remaining_copies(self):
+        for name in ("A.txt", "B.txt", "C.txt"):
+            self.store.add("first", name, b"stored")
+        view = self.open_view(self.window())
+        view.table.selectAll()
+        original_remove = view._service.remove
+        calls = []
+
+        def fail_second(item_id, record_id):
+            calls.append(record_id)
+            if len(calls) == 2:
+                raise OSError("Drive unavailable")
+            original_remove(item_id, record_id)
+
+        with patch.object(view._service, "remove", side_effect=fail_second):
+            self.remove(view, True)
+        self.assertIn("Removed 1 of 3 documents. Drive unavailable", view.status.text())
+        self.assertEqual(len(calls), 2)
+        remaining = self.store.list("first")
+        self.assertEqual(len(remaining), 2)
+        self.assertCountEqual(self.names(view), [record["name"] for record in remaining])
+
+    def test_viewer_cannot_remove_or_sync_a_document_selection(self):
+        self.repo.account = SimpleNamespace(role="viewer", username="guest")
+        self.store.add("first", "A.txt", b"first")
+        self.store.add("first", "B.txt", b"second")
+        view = self.open_view(self.window())
+        view.table.setFocus()
+        QTest.keyClick(view.table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.selected_names(view), ["A.txt", "B.txt"])
+        menu = self.document_menu(view, 0)
+        if menu is not None:
+            self.assertFalse({"Remove", "Sync with folder"} & {a.text() for a in menu.actions() if a.isEnabled()})
+            menu.close()
+        self.assertFalse(view.remove_button.isEnabled())
+        QTest.keyClick(view.table, Qt.Key.Key_Delete)
+        self.wait_ready(view)
+        self.assertEqual(len(self.store.list("first")), 2)
+
+    def test_project_only_tab_follows_pending_and_view_menu_selection_restores(self):
         window = self.window()
         views = window.views
-        index = views.indexOf(views.progress_view) + 1
+        index = views.indexOf(views.pending_view) + 1
         self.assertEqual(views.tabText(index), "Documents")
         self.assertIs(views.widget(index), views.documents_view)
         action = window.workspace_menu._views["documents"]

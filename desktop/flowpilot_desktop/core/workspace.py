@@ -6,9 +6,12 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from .comment_text import MAX_COMMENT_UNITS, reorder_line, set_checkbox, take_line
+from .comment_changes import change_comments
+from .comment_text import MAX_COMMENT_UNITS, edit_line, reorder_line, set_checkbox, take_line
 from .document_links import DOCUMENT_LINK_ACTIONS, change_document_links
 from .errors import WorkspaceError
+from .list_outline import _branch_end, branch_destination
+from .note_styles import validate_styles, with_body, with_line_styles
 from .schema import (
     KINDS, MAX_SAFE_INTEGER, MEMBER_DETAIL_FIELDS, PRIORITIES, Snapshot,
     is_bounded_text, is_color, is_date, is_note_date, validate_scheduling,
@@ -224,10 +227,24 @@ def _delete_item(state: Snapshot, action: dict, now: str) -> None:
     _add_activity(state, now, "deleted", item["title"], detail + ".", item["id"], project_ids)
 
 
+def _note_list(item: dict, action: dict) -> list[dict]:
+    """! Route every note command, including Undo and move, to one permitted list."""
+    field = action.get("noteField", "comments")
+    if field == "comments":
+        return item["comments"]
+    if field != "pendingTasks" or item["kind"] != "project":
+        raise WorkspaceError("Choose a valid note list. Pending tasks belong to a project.")
+    return item.setdefault("pendingTasks", [])
+
+
 def _comment_record(action: dict, now: str) -> dict:
     """! Store an optional calendar date separately from the actual posting time."""
     body = _read_text(action.get("body"), "Comment", MAX_COMMENT_UNITS)
     comment = {"id": str(uuid4()), "body": body, "createdAt": now}
+    if "styles" in action:
+        validate_styles(body, action["styles"])
+        if action["styles"]:
+            comment["styles"] = deepcopy(action["styles"])
     if "noteDate" in action:
         if not is_note_date(action["noteDate"]):
             raise WorkspaceError("Note date must be a valid date in YYYY-MM-DD format.")
@@ -237,9 +254,10 @@ def _comment_record(action: dict, now: str) -> dict:
 
 def _add_comment(state: Snapshot, action: dict, now: str) -> None:
     item = _get_record(state["items"], action.get("id"), "Work item")
-    item["comments"].append(_comment_record(action, now))
+    _note_list(item, action).append(_comment_record(action, now))
     item["updatedAt"] = now
-    _add_activity(state, now, "commented", item["title"], f"Commented on {item['key']}.", item["id"])
+    label = "Added a pending task to" if action.get("noteField") == "pendingTasks" else "Commented on"
+    _add_activity(state, now, "commented", item["title"], f"{label} {item['key']}.", item["id"])
 
 
 def _import_comments(state: Snapshot, action: dict, now: str) -> None:
@@ -248,14 +266,15 @@ def _import_comments(state: Snapshot, action: dict, now: str) -> None:
     entries = action.get("comments")
     if not isinstance(entries, list) or not 1 <= len(entries) <= 120:
         raise WorkspaceError("Choose between 1 and 120 notes to import at once.")
-    seen = {record.get("sourceId") for record in item["comments"]}
+    notes = _note_list(item, action)
+    seen = {record.get("sourceId") for record in notes}
     for entry in entries:
         _require_record(entry, "Imported comment")
         source = _read_text(entry.get("sourceId"), "Comment source", 300)
         if source in seen:
             raise WorkspaceError("A selected comment has already been added. Fetch the latest list and try again.")
         seen.add(source)
-        item["comments"].append({**_comment_record(entry, now), "sourceId": source})
+        notes.append({**_comment_record(entry, now), "sourceId": source})
     item["updatedAt"] = now
     detail = f"Imported {len(entries)} {'note' if len(entries) == 1 else 'notes'} on {item['key']}."
     _add_activity(state, now, "commented", item["title"], detail, item["id"])
@@ -263,7 +282,7 @@ def _import_comments(state: Snapshot, action: dict, now: str) -> None:
 
 def _set_comment_check(state: Snapshot, action: dict, now: str) -> None:
     item = _get_record(state["items"], action.get("id"), "Work item")
-    comment = _get_record(item["comments"], action.get("commentId"), "Comment")
+    comment = _get_record(_note_list(item, action), action.get("commentId"), "Comment")
     checked = action.get("checked")
     comment["body"] = set_checkbox(comment["body"], action.get("line"), checked)
     item["updatedAt"] = now
@@ -271,11 +290,49 @@ def _set_comment_check(state: Snapshot, action: dict, now: str) -> None:
     _add_activity(state, now, "updated", item["title"], f"{verb} a checklist item on {item['key']}.", item["id"])
 
 
+def _change_comments(state: Snapshot, action: dict, now: str) -> None:
+    """! Save all selected note edits in one revision without logging private text."""
+    item = _get_record(state["items"], action.get("id"), "Work item")
+    notes = _note_list(item, action)
+    notes[:] = change_comments(notes, action.get("changes"))
+    item["updatedAt"] = now
+    _add_activity(state, now, "updated", item["title"], f"Edited saved notes on {item['key']}.", item["id"])
+
+
+def _edit_comment_line(state: Snapshot, action: dict, now: str) -> None:
+    """! Change one saved line without changing the note's date, author or identity."""
+    item = _get_record(state["items"], action.get("id"), "Work item")
+    notes = _note_list(item, action)
+    comment = _get_record(notes, action.get("commentId"), "Comment")
+    line = action.get("line")
+    body = edit_line(comment["body"], line, action.get("text"))
+    if "lineStyles" in action:
+        updated = with_line_styles({**comment, "body": body}, line, action["lineStyles"])
+    else:
+        updated = with_body(comment, body)
+    notes[notes.index(comment)] = updated
+    item["updatedAt"] = now
+    _add_activity(state, now, "updated", item["title"], f"Edited a comment line on {item['key']}.", item["id"])
+
+
 def _reorder_comment_line(state: Snapshot, action: dict, now: str) -> None:
     """! Reorder lines in one saved comment without changing its identity or timestamp."""
     item = _get_record(state["items"], action.get("id"), "Work item")
-    comment = _get_record(item["comments"], action.get("commentId"), "Comment")
-    comment["body"] = reorder_line(comment["body"], action.get("line"), action.get("toLine"))
+    notes = _note_list(item, action)
+    comment = _get_record(notes, action.get("commentId"), "Comment")
+    source, target = action.get("line"), action.get("toLine")
+    body = reorder_line(comment["body"], source, target)
+    # Reorder by identity, even if several lines contain identical words.
+    rows = None
+    if comment.get("styles"):
+        lines = comment["body"].split("\n")
+        rows = list(range(len(lines)))
+        end = _branch_end(lines, source)
+        destination = branch_destination(lines, source, target)
+        branch = rows[source:end]
+        del rows[source:end]
+        rows[destination:destination] = branch
+    notes[notes.index(comment)] = with_body(comment, body, rows)
     item["updatedAt"] = now
     _add_activity(state, now, "updated", item["title"], f"Reordered comment lines on {item['key']}.", item["id"])
 
@@ -287,24 +344,26 @@ def _move_comment_line(state: Snapshot, action: dict, now: str) -> None:
     target = _get_record(items, action.get("projectId"), "Destination project")
     if target is source or target["kind"] != "project":
         raise WorkspaceError("Choose a different project as the destination.")
-    comment = _get_record(source["comments"], action.get("commentId"), "Comment")
-    selected, remaining = take_line(comment["body"], action.get("line"))
+    notes, destination = _note_list(source, action), _note_list(target, action)
+    comment = _get_record(notes, action.get("commentId"), "Comment")
+    line = action.get("line")
+    selected, remaining = take_line(comment["body"], line)
+    moved = with_body(comment, selected, [line])
     if remaining.strip():
-        moved = deepcopy(comment)
         moved["id"] = str(uuid4())
         # A single moved line is not the complete source comment in the target.
         moved.pop("sourceId", None)
-        comment["body"] = remaining
+        rows = list(range(comment["body"].count("\n") + 1))
+        del rows[line]
+        notes[notes.index(comment)] = with_body(comment, remaining, rows)
     else:
         if comment.get("sourceId") and any(record.get("sourceId") == comment["sourceId"]
-                                           for record in target["comments"]):
+                                           for record in destination):
             raise WorkspaceError("This imported comment is already in the destination project.")
-        source["comments"].remove(comment)
-        moved = comment
-        if _find_record(target["comments"], moved["id"]):
+        notes.remove(comment)
+        if _find_record(destination, moved["id"]):
             moved["id"] = str(uuid4())
-    moved["body"] = selected
-    target["comments"].append(moved)
+    destination.append(moved)
     source["updatedAt"] = target["updatedAt"] = now
     scopes = _project_ids(items, source["id"]) + _project_ids(items, target["id"])
     detail = f"Moved a comment line from {source['title']} ({source['key']}) to {target['title']} ({target['key']})."
@@ -364,7 +423,7 @@ _COMMANDS = {
     **dict.fromkeys(DOCUMENT_LINK_ACTIONS, _edit_document_links),
     "createItem": _create_item, "updateItem": _update_item, "moveItem": _move_item,
     "deleteItem": _delete_item, "addComment": _add_comment, "setCommentCheck": _set_comment_check,
-    "importComments": _import_comments,
+    "importComments": _import_comments, "editCommentLine": _edit_comment_line, "changeComments": _change_comments,
     "moveCommentLine": _move_comment_line, "reorderCommentLine": _reorder_comment_line,
     "updateWorkspace": _update_workspace, "saveStatus": _save_status, "saveMember": _save_member,
 }

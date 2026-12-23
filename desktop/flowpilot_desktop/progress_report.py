@@ -1,4 +1,4 @@
-"""! Save and send the same project-only Progress Info report."""
+"""! Export a project report or send its complete saved history by email."""
 
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
@@ -9,15 +9,18 @@ from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QHBoxLayout, QMes
 from .background import BackgroundJob
 from .controls import button, text_label
 from .core import WorkspaceError
-from .editor.notes import note_entries
+from .core.note_entries import note_entries, note_title
 from .mailing_list import MailingListDialog
 from .progress_mail import ProgressMailError, report_filename, send_progress_pdf
 from .progress_pdf import render_progress_pdf
 
 
-def _render(project):
-    entries = ((stamp, body) for _, stamp, body in note_entries(project))
-    return render_progress_pdf(project["key"], project["title"], entries)
+def _render(project, *, selected=None, date_range=None):
+    notes = note_entries(project, selected=selected, date_range=date_range, include_styles=True)
+    entries = [(stamp, body, styles) for _, stamp, body, styles in notes]
+    if not entries:
+        raise ValueError("No saved updates match this selection.")
+    return render_progress_pdf(project["key"], project["title"], entries, note_field=project.get("noteField"))
 
 
 def _verify_project(read, project):
@@ -27,14 +30,24 @@ def _verify_project(read, project):
     except (WorkspaceError, OSError, ValueError):
         raise ProgressMailError("Cannot verify workspace access. Reopen the project and try again.") from None
     current = next((row for row in snapshot["items"] if row["id"] == project["id"]), None)
-    if not current or any(current[k] != project[k] for k in ("kind", "key", "title", "comments")):
-        raise ProgressMailError("The project changed. Reload and review Progress Info before sharing.")
+    # The view projects its own history into "comments". Compare it to that same
+    # field in the freshly authorized snapshot, including changes to styling.
+    field = project.get("noteField", "comments")
+    if (not current or field not in ("comments", "pendingTasks") or current.get(field, []) != project["comments"]
+            or any(current[k] != project[k] for k in ("kind", "key", "title"))):
+        raise ProgressMailError(f"The project changed. Reload and review {note_title(field)} before sharing.")
 
 
-def export_progress(parent, project, read, protected_paths=()):
-    """! Save one project's complete history atomically, returning the destination on success."""
+def export_progress(parent, project, read, protected_paths=(), *, selected=None, date_range=None):
+    """! Save a filtered PDF atomically after verifying the full original project.
+
+    @param selected Optional set of saved line addresses from the history.
+    @param date_range Optional inclusive ISO day boundaries.
+    @return Destination path on success, otherwise None.
+    """
+    field = project.get("noteField")
     filename, _ = QFileDialog.getSaveFileName(
-        parent, "Export Progress Info", report_filename(project["key"]), "PDF document (*.pdf)",
+        parent, f"Export {note_title(field)}", report_filename(project["key"], field), "PDF document (*.pdf)",
     )
     if not filename:
         return None
@@ -51,7 +64,7 @@ def export_progress(parent, project, read, protected_paths=()):
         if any(p.resolve() == resolved or p.resolve() in resolved.parents for p in protected_paths):
             raise ValueError("Choose a destination outside FlowPilot's workspace files.")
         _verify_project(read, project)
-        pdf = _render(project)
+        pdf = _render(project, selected=selected, date_range=date_range)
         output = QSaveFile(str(path))
         if not output.open(QIODevice.OpenModeFlag.WriteOnly):
             raise OSError(output.errorString())
@@ -59,13 +72,14 @@ def export_progress(parent, project, read, protected_paths=()):
             raise OSError(output.errorString())
         return path
     except (OSError, RuntimeError, ValueError, ProgressMailError) as error:
-        QMessageBox.warning(parent, "Unable to export Progress Info", str(error))
+        QMessageBox.warning(parent, f"Unable to export {note_title(field)}", str(error))
         return None
 
 
 def _deliver(read, project, service, address, pdf, settings):
     _verify_project(read, project)
-    send_progress_pdf(service, address, project["key"], project["title"], pdf, expected_settings=settings)
+    send_progress_pdf(service, address, project["key"], project["title"], pdf,
+                      expected_settings=settings, note_field=project.get("noteField"))
 
 
 class SendProgressDialog(QDialog):
@@ -87,7 +101,8 @@ class SendProgressDialog(QDialog):
         self._setup = setup
         self._job = BackgroundJob(self)
         self._job.finished.connect(self._completed)
-        self.setWindowTitle("Send Progress Info")
+        field = project.get("noteField")
+        self.setWindowTitle(f"Send {note_title(field)}")
         self.resize(520, 280)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
@@ -96,8 +111,9 @@ class SendProgressDialog(QDialog):
         name.setWordWrap(True)
         layout.addWidget(name)
         total = len(project["comments"])
-        count = "1 saved update" if total == 1 else f"All {total} saved updates"
-        layout.addWidget(text_label(f"{report_filename(project['key'])}   ·   {count}", "muted"))
+        noun = "task" if field == "pendingTasks" else "update"
+        count = f"1 saved {noun}" if total == 1 else f"All {total} saved {noun}s"
+        layout.addWidget(text_label(f"{report_filename(project['key'], field)}   ·   {count}", "muted"))
         self.sender = text_label(role="muted")
         self.sender.setWordWrap(True)
         layout.addWidget(self.sender)
@@ -209,4 +225,5 @@ class SendProgressDialog(QDialog):
             return
         self.setEnabled(True)
         self.submit.setText("Send PDF")
-        self._error(str(error) if isinstance(error, ProgressMailError) else "Unable to send Progress Info.")
+        kind = note_title(self._project.get("noteField"))
+        self._error(str(error) if isinstance(error, ProgressMailError) else f"Unable to send {kind}.")

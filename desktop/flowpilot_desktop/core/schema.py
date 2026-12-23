@@ -104,6 +104,27 @@ def _validate_activity(records: list) -> None:
             raise _invalid_snapshot("The workspace file contains an invalid activity author.")
 
 
+def _validate_notes(notes: object, key: str) -> None:
+    """! Validate old plain comments and both independently addressed project lists."""
+    # The marker parser used to count editable characters relies on the schema's text checks.
+    from .note_styles import validate_styles
+
+    if not isinstance(notes, list):
+        raise _invalid_snapshot(f"The workspace file contains invalid comments for {key}.")
+    _require_unique_record_ids(notes)
+    for note in notes:
+        if (not is_nonempty_text(note.get("body")) or not _is_timestamp(note.get("createdAt"))
+                or ("noteDate" in note and not is_note_date(note["noteDate"]))
+                or ("sourceId" in note and not (is_nonempty_text(note["sourceId"])
+                                                and is_bounded_text(note["sourceId"], 300)))):
+            raise _invalid_snapshot(f"The workspace file contains an invalid comment for {key}.")
+        if "styles" in note:
+            try:
+                validate_styles(note["body"], note["styles"])
+            except WorkspaceError as error:
+                raise _invalid_snapshot(f"Invalid note formatting for {key}. {error}") from error
+
+
 def _validate_items(items: list, status_ids: set, member_ids: set) -> None:
     item_ids = {item["id"] for item in items}
     keys = set()
@@ -131,16 +152,9 @@ def _validate_items(items: list, status_ids: set, member_ids: set) -> None:
                 validate_document_links(item["documentLinks"])
             except WorkspaceError as error:
                 raise _invalid_snapshot(f"Invalid document shortcuts for {key}. {error}") from error
-        comments = item.get("comments")
-        if not isinstance(comments, list):
-            raise _invalid_snapshot(f"The workspace file contains invalid comments for {key}.")
-        _require_unique_record_ids(comments)
-        if any(not is_nonempty_text(comment.get("body")) or not _is_timestamp(comment.get("createdAt"))
-               or ("noteDate" in comment and not is_note_date(comment["noteDate"]))
-               or ("sourceId" in comment and not (is_nonempty_text(comment["sourceId"])
-                                                   and is_bounded_text(comment["sourceId"], 300)))
-               for comment in comments):
-            raise _invalid_snapshot(f"The workspace file contains an invalid comment for {key}.")
+        _validate_notes(item.get("comments"), key)
+        if "pendingTasks" in item:
+            _validate_notes(item["pendingTasks"], key)
         keys.add(key)
         parents[item["id"]] = parent_id
 

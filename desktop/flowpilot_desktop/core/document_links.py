@@ -8,7 +8,8 @@ from .errors import WorkspaceError
 from .filenames import validate_document_name
 
 
-DOCUMENT_LINK_ACTIONS = ("addDocumentLinks", "removeDocumentLink", "renameDocumentLink", "relinkDocument")
+DOCUMENT_LINK_ACTIONS = ("addDocumentLinks", "removeDocumentLink", "removeDocumentLinks",
+                         "renameDocumentLink", "relinkDocument")
 _DRIVE = re.compile(r"[A-Za-z]:/")
 
 
@@ -77,7 +78,7 @@ def change_document_links(item: dict, action: dict) -> str:
     """! Edit an item's shortcut metadata and return the activity description or an empty string.
 
     @param item Validated item from the pending transaction. A converted project keeps its links.
-    @param action One of DOCUMENT_LINK_ACTIONS, identifying an existing entry by its old path.
+    @param action One of DOCUMENT_LINK_ACTIONS. Bulk removal takes a list of original paths.
     """
     records = item.get("documentLinks", [])
     if item["kind"] != "project" and not records:
@@ -96,6 +97,20 @@ def change_document_links(item: dict, action: dict) -> str:
             return ""
         item["documentLinks"] = list(by_path.values())
         return f"Added {added} document {'shortcut' if added == 1 else 'shortcuts'}."
+
+    if command == "removeDocumentLinks":
+        paths = action.get("paths")
+        if not isinstance(paths, list) or not paths:
+            raise WorkspaceError("Choose one or more shortcuts to remove.")
+        # Validate the entire selection before changing metadata. Never access the files.
+        keys = {path_key(path) for path in paths}
+        if len(keys) != len(paths):
+            raise WorkspaceError("A document shortcut was selected more than once.")
+        if not keys.issubset(by_path):
+            raise WorkspaceError("A selected shortcut was not found. Refresh and try again.",
+                                 code="not_found", status=404)
+        item["documentLinks"] = [entry for key, entry in by_path.items() if key not in keys]
+        return f"Removed {len(keys)} document {'shortcut' if len(keys) == 1 else 'shortcuts'}."
 
     key = path_key(action.get("path"))
     current = by_path.get(key)

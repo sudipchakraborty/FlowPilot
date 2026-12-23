@@ -91,6 +91,7 @@ class AttachmentPanel(QWidget):
     """
 
     changed = Signal(str)
+    table_type = QTableWidget
 
     def __init__(self, service, *, can_edit=True, protected_paths=(), parent=None):
         super().__init__(parent)
@@ -109,7 +110,7 @@ class AttachmentPanel(QWidget):
         self._max_bytes = getattr(service, "max_bytes", MAX_ATTACHMENT_BYTES)
 
         layout = QVBoxLayout(self)
-        self.table = QTableWidget(0, 3)
+        self.table = self.table_type(0, 3)
         self.table.setAccessibleName("Item attachments")
         self.table.setHorizontalHeaderLabels(("File", "Size", "Added"))
         self.table.setAlternatingRowColors(True)
@@ -421,6 +422,11 @@ class AttachmentPanel(QWidget):
         if record is None or not self.remove_button.isEnabled():
             return
         action, question = self._remove_prompt(record)
+        if self._ask_remove(action, question) and item_id == self._item_id:
+            self._remove_record(record)
+
+    def _ask_remove(self, action, question):
+        """! Require explicit confirmation, keeping Cancel as the default for any selection."""
         prompt = QMessageBox(QMessageBox.Icon.Warning, action, "", parent=self)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
         prompt.setText(question)
@@ -430,8 +436,7 @@ class AttachmentPanel(QWidget):
         prompt.setEscapeButton(cancel)
         self._choose(prompt.exec)
         prompt.deleteLater()
-        if prompt.clickedButton() is remove and item_id == self._item_id:
-            self._remove_record(record)
+        return prompt.clickedButton() is remove
 
     def _remove_record(self, record):
         service, item_id = self._service, self._item_id

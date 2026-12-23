@@ -10,7 +10,8 @@ from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
@@ -65,6 +66,44 @@ class DocumentFolderTests(unittest.TestCase):
         with patch.object(QFileDialog, "getExistingDirectory", return_value=str(folder)) as picker:
             view.folder_button.click()
             picker.assert_called_once()
+
+    def sync_from_menu(self, view):
+        viewport = view.table.viewport()
+        point = QPoint(20, 15)
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, viewport.mapToGlobal(point))
+        self.app.sendEvent(viewport, event)
+        menu = self.app.activePopupWidget()
+        self.assertIsNotNone(menu)
+        action = next(a for a in menu.actions() if a.text() == "Sync with folder")
+        self.assertTrue(action.isEnabled())
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+        self.wait(lambda: not view._tracker.busy)
+
+    def test_context_sync_chooses_folder_then_restores_removed_links_only_on_request(self):
+        window = self.window()
+        view = self.documents(window)
+        original = self.folder / "A.pdf"
+        original.write_bytes(b"untouched")
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=""):
+            self.sync_from_menu(view)
+        self.assertEqual(self.links(), [])
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(self.folder)) as picker:
+            self.sync_from_menu(view)
+            picker.assert_called_once()
+        self.assertEqual(self.links(), [{"name": "A.pdf", "path": str(original)}])
+        window.dispatch({"type": "removeDocumentLink", "id": "first", "path": str(original)})
+        view._tracker.refresh()
+        self.wait(lambda: not view._tracker.busy)
+        self.assertEqual(self.links(), [])
+        with patch.object(QFileDialog, "getExistingDirectory") as picker:
+            self.sync_from_menu(view)
+            self.assertEqual(len(self.links()), 1)
+            self.assertIn("Added 1", view.folder_caption.text())
+            self.sync_from_menu(view)
+            picker.assert_not_called()
+        self.assertIn("up to date", view.folder_caption.text())
+        self.assertEqual(len(self.links()), 1)
+        self.assertEqual(original.read_bytes(), b"untouched")
 
     def test_initial_scan_then_polling_on_other_tab_and_catchup_on_reopen(self):
         window = self.window()

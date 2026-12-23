@@ -32,6 +32,7 @@ class FolderTracker(QObject):
         self._generation = 0
         self._project = None
         self._known = set()
+        self._manual_exclusions = None
         self._preference_error = ""
         self._last_status = None
         self._scan = None
@@ -63,6 +64,9 @@ class FolderTracker(QObject):
             self.folder, self._known = self._preferences.read(key) if key else ("", set())
         if self.folder:
             names = set(linked_names(self.folder, project.get("documentLinks", ())))
+            if self._manual_exclusions is not None:
+                # Never undo a link, relink or removal made after the user clicked Sync.
+                self._manual_exclusions.update(names)
             if not names.issubset(self._known):
                 self._known.update(names)
                 try:
@@ -101,33 +105,61 @@ class FolderTracker(QObject):
     def _restart(self):
         # Even returning to the same project must invalidate the previous in-flight scan.
         self._generation += 1
+        self._manual_exclusions = None
         self._timer.stop()
         self._status()
         if self._active and self.folder:
             self._timer.start()
             self.refresh()
 
+    def sync_now(self, links):
+        """! Link missing direct children, including previously removed shortcuts, once.
+
+        @param links Current project shortcuts, including any manually renamed labels.
+        @return True if the scan started or was queued behind a running directory listing.
+        """
+        if not self._timer.isActive() or not self._available():
+            return False
+        # Supersede an in-flight poll. Its stale completion will start the requested scan.
+        # Keep the durable history of excluded names untouched even if this scan fails.
+        self._generation += 1
+        self._manual_exclusions = set(linked_names(self.folder, links))
+        self._status("Syncing folder…")
+        self.refresh()
+        return True
+
+    def _exclusions(self):
+        return self._known if self._manual_exclusions is None else self._manual_exclusions
+
     def refresh(self):
         """! Queue at most one directory listing, including on shared or slow drives."""
         if self._timer.isActive() and not self.busy and self._available():
             self._scan = self._generation
-            self._job.start(discover_files, self.folder, self._known.copy(), self._protected)
+            self._job.start(discover_files, self.folder, self._exclusions().copy(), self._protected)
 
     @Slot(object, object)
     def _finished(self, result, error):
         generation, self._scan = self._scan, None
+        if not self._available():
+            if self._manual_exclusions is not None:
+                self._manual_exclusions = None
+                self._status("Folder sync canceled.")
+            return
         if generation != self._generation:
             self.refresh()
             return
-        if not self._available():
-            return
+        exclusions = self._exclusions()
+        manual = self._manual_exclusions is not None
+        self._manual_exclusions = None
+        if manual:
+            self._timer.start()  # Give the result a full interval before the next automatic poll.
         if error is not None:
-            message = str(error) if isinstance(error, WorkspaceError) else "Folder unavailable. Retrying automatically."
-            self._status(message)
+            retry = "Try Sync with folder again." if manual else "Retrying automatically."
+            self._status(str(error) if isinstance(error, WorkspaceError) else f"Folder unavailable. {retry}")
             return
         candidates, skipped = result
         # A manual change can arrive between starting the scan and delivering its result.
-        additions = [link for link in candidates if os.path.normcase(link["name"]) not in self._known]
+        additions = [link for link in candidates if os.path.normcase(link["name"]) not in exclusions]
         try:
             for batch in link_batches(additions):
                 if generation != self._generation or not self._available():
@@ -139,4 +171,12 @@ class FolderTracker(QObject):
                 self._status(str(failure))
             return
         if generation == self._generation:
-            self._status(f"Skipped {skipped} invalid or unreadable files." if skipped else "")
+            messages = []
+            if manual and additions:
+                count = len(additions)
+                messages.append(f"Added {count} shortcut{'s' if count != 1 else ''}.")
+            elif manual and not skipped:
+                messages.append("Folder is up to date.")
+            if skipped:
+                messages.append(f"Skipped {skipped} invalid or unreadable files.")
+            self._status(" ".join(messages))

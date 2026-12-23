@@ -1,15 +1,18 @@
 """! Project document shortcuts alongside files previously saved in the attachment store."""
 
 import os
+from functools import partial
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QSignalBlocker, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHeaderView, QHBoxLayout, QLineEdit, QTableWidgetItem, QVBoxLayout,
+    QApplication, QFileDialog, QHeaderView, QHBoxLayout, QLineEdit, QMenu, QTableWidgetItem, QVBoxLayout,
 )
 
+from ..attachments.document_removal import removal_question, remove_stored_copies
+from ..attachments.document_table import DocumentTable
 from ..attachments.folder_tracker import FolderTracker
 from ..attachments.preview_media import AUDIO, VIDEO
 from ..attachments.shortcuts import link_batches, locate_document, selected_links
@@ -39,6 +42,8 @@ class DocumentsView(AttachmentPanel):
     @param options AttachmentPanel settings including protected paths and edit permission.
     """
 
+    table_type = DocumentTable
+
     def __init__(self, service, *, dispatch=None, reload_workspace=None, folder_settings=None,
                  folder_access=lambda: True, **options):
         self._dispatch = dispatch
@@ -58,7 +63,9 @@ class DocumentsView(AttachmentPanel):
             self._tracker.status_changed.connect(self._folder_status)
             self.hint.setText("Choose a folder to link its files automatically. Workspace members can see names and paths.")
         self.setAcceptDrops(self._can_edit)
-        self.table.cellClicked.connect(self._click_name)
+        self.table.name_clicked.connect(self._click_name)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._document_menu)
         for key, command in (("F2", self.rename_button), ("Delete", self.remove_button)):
             shortcut = QShortcut(QKeySequence(key), self.table)
             shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
@@ -67,6 +74,8 @@ class DocumentsView(AttachmentPanel):
     def _layout_actions(self, layout):
         layout.setContentsMargins(0, 10, 0, 0)
         self.table.setAccessibleName("Project documents")
+        self.table.setSelectionMode(DocumentTable.SelectionMode.ExtendedSelection)
+        self.table.setToolTip("Drag across rows or press Ctrl+A to select visible files. Right-click for actions.")
         self.table.setHorizontalHeaderLabels(("File", "Location", "Source"))
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -88,7 +97,7 @@ class DocumentsView(AttachmentPanel):
         self.search.setClearButtonEnabled(True)
         self.search.setPlaceholderText("Search by file name or path")
         self.search.setAccessibleName("Search documents")
-        self.search.textChanged.connect(self._filter_files)
+        self.search.textChanged.connect(lambda: self._filter_files())
         self.folder_button = button("Track folder")
         self.folder_button.setToolTip("Link existing and new files in this folder only. Subfolders are excluded.")
         self.folder_button.clicked.connect(self._choose_folder)
@@ -151,6 +160,7 @@ class DocumentsView(AttachmentPanel):
         self.add_button.setToolTip("Choose files to link. Press Ctrl+A to select all files." if link_mode
                                    else "Attach copies of the selected files to this item")
         if item_id != self._item_id:
+            self.table.clearSelection()
             self.search.clear()
             self._last_open = (None, 0)
             self.set_item(item_id)
@@ -180,6 +190,48 @@ class DocumentsView(AttachmentPanel):
         if self._tracker:
             self._tracker.choose("", self._links)
 
+    def _sync_folder(self):
+        """! Only a folder chosen for this project and account can supply missing links."""
+        if not self._tracker or self.folder_button.isHidden() or not self._tracking_allowed():
+            return
+        if self._tracker.folder:
+            self._tracker.sync_now(self._links)
+        else:
+            self._choose_folder()  # Choosing a folder immediately starts its initial scan.
+
+    def _document_menu(self, point):
+        """! Keep a right-click inside the selection from narrowing a batch to one file."""
+        table = self.table
+        row = table.rowAt(point.y())
+        if row >= 0 and not table.item(row, 0).isSelected():
+            table.selectRow(row)
+        item_id, selection = self._item_id, self._selected_records()
+        menu = QMenu(table)
+        menu.setToolTipsVisible(True)
+        if self._can_edit:
+            remove = menu.addAction("Remove")
+            remove.setEnabled(row >= 0 and self.remove_button.isEnabled())
+            remove.setShortcut(QKeySequence("Delete"))
+
+            def remove_selected():
+                if self._item_id == item_id and selection == self._selected_records():
+                    self._confirm_remove()
+
+            remove.triggered.connect(remove_selected)
+            if self._tracker and not self.folder_button.isHidden():
+                sync = menu.addAction("Sync with folder")
+                sync.setEnabled(self.folder_button.isEnabled() and self._tracking_allowed())
+                sync.setToolTip("Link missing files, including previously removed shortcuts" if self._tracker.folder
+                                else "Choose a folder to track and link its files")
+                sync.triggered.connect(lambda: self._sync_folder() if self._item_id == item_id else None)
+            menu.addSeparator()
+        select = menu.addAction("Select all")
+        select.setEnabled(not self.empty.isVisible())
+        select.setShortcut(QKeySequence("Ctrl+A"))
+        select.triggered.connect(table.selectAll)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(table.viewport().mapToGlobal(point))
+
     def _folder_status(self, folder, message):
         self.folder_button.setText("Change folder" if folder else "Track folder")
         self.stop_button.setVisible(bool(folder))
@@ -197,11 +249,12 @@ class DocumentsView(AttachmentPanel):
             super()._manual_refresh()
 
     def _render(self, records):
+        selected = {r["id"] for r in self._selected_records()}
         self._stored = records
         # IDs are presentation-only. The project persists exactly name and path.
         rows = [dict(link, id=link["path"]) for link in self._links]
         super()._render(rows + records)
-        self._filter_files()
+        self._filter_files(selected)
 
     def _cells(self, record):
         if "path" not in record:
@@ -221,17 +274,31 @@ class DocumentsView(AttachmentPanel):
         path.setToolTip(record["path"])
         return name, path, QTableWidgetItem("Shortcut")
 
-    def _filter_files(self):
+    def _selected_records(self):
+        """! Only visible, selected rows can be acted on, regardless of the keyboard cursor."""
+        rows = sorted(index.row() for index in self.table.selectionModel().selectedRows())
+        return [self._records[i] for i in rows if i < len(self._records) and not self.table.isRowHidden(i)]
+
+    def _selected(self):
+        records = self._selected_records()
+        return records[0] if len(records) == 1 else None
+
+    def _filter_files(self, selected=None):
+        if selected is None:
+            selected = {r["id"] for r in self._selected_records()}
         query = self.search.text().strip().casefold()
         visible = 0
-        for row, record in enumerate(self._records):
-            hide = query not in record["name"].casefold() and query not in record.get("path", "").casefold()
-            self.table.setRowHidden(row, hide)
-            visible += not hide
-        if self.table.currentRow() >= 0 and self.table.isRowHidden(self.table.currentRow()):
-            self.table.clearSelection()
+        retained = []
+        with QSignalBlocker(self.table):
+            for row, record in enumerate(self._records):
+                hide = query not in record["name"].casefold() and query not in record.get("path", "").casefold()
+                self.table.setRowHidden(row, hide)
+                visible += not hide
+                if not hide and record["id"] in selected:
+                    retained.append(row)
+            self.table.select_rows(retained)
         count = f"{visible} of {len(self._records)}" if query else str(visible)
-        self.count_label.setText(f"{count} file" if len(self._records) == 1 else f"{count} files")
+        self._file_count = f"{count} file" if len(self._records) == 1 else f"{count} files"
         if self._records:
             message = "No files match your search."
         elif self._can_edit and self._link_mode:
@@ -246,7 +313,9 @@ class DocumentsView(AttachmentPanel):
 
     def _update_actions(self):
         super()._update_actions()
-        record = self._selected()
+        selected = self._selected_records()
+        record = selected[0] if len(selected) == 1 else None
+        self.count_label.setText(self._file_count + (f"  ·  {len(selected)} selected" if selected else ""))
         shortcut = record is not None and "path" in record
         show_links = shortcut or (record is None and self._link_mode)
         free = self._operation is None
@@ -269,7 +338,12 @@ class DocumentsView(AttachmentPanel):
         if shortcut:
             self.open_button.setEnabled(free and self._can_launch(record["path"]))
             self.rename_button.setEnabled(free and editable)
-            self.remove_button.setEnabled(free and editable)
+        if len(selected) > 1:
+            self.remove_button.setText("Remove")
+            self.remove_button.setToolTip("Review and remove the selected documents")
+        self.remove_button.setEnabled(free and self._can_edit and bool(selected) and all(
+            self._dispatch is not None if "path" in entry else self._service is not None for entry in selected
+        ))
 
     def _status_text(self):
         if self._load_error:
@@ -343,6 +417,52 @@ class DocumentsView(AttachmentPanel):
                                    f"{record['path']}\n\nThe original file will stay in its folder.")
         return "Delete document", f"Delete the stored copy of {record['name']} for everyone?"
 
+    def _confirm_remove(self):
+        """! Confirm the complete visible selection once and recheck it after the dialog."""
+        records = self._selected_records()
+        if not records or not self.remove_button.isEnabled() or not self._folder_access():
+            return
+        item_id = self._item_id
+        paths = [r["path"] for r in records if "path" in r]
+        copies = [r for r in records if "path" not in r]
+        if len(records) == 1:
+            action, question = self._remove_prompt(records[0])
+        else:
+            action, question = "Remove", removal_question(len(paths), len(copies))
+        if not self._ask_remove(action, question):
+            return
+        if (item_id != self._item_id or not self._folder_access() or not self.remove_button.isEnabled()
+                or records != self._selected_records()):
+            self._message = "The selection changed. Review the documents and try again."
+            self._update_actions()
+            return
+        if len(records) == 1:
+            self._remove_record(records[0])
+            return
+        removed = 0
+        try:
+            for batch in link_batches(paths):
+                self._save_links("removeDocumentLinks", paths=batch)
+                removed += len(batch)
+                if self._item_id != item_id:
+                    return
+        except (ValueError, WorkspaceError) as error:
+            self._message = f"Removed {removed} of {len(records)} documents. {error}"
+            self._update_actions()
+            return
+        if not copies:
+            self._message = f"Removed {removed} shortcuts. Original files are unchanged."
+            self._update_actions()
+            return
+
+        def completed(result):
+            count, error = result
+            message = f"Removed {removed + count} of {len(records)} documents."
+            self._after_change(f"{message} {error}".strip(), changed=bool(count))
+
+        self._message = "Removing selected documents…"
+        self._begin(partial(remove_stored_copies, self._service, item_id, copies), item_id, completed)
+
     def _remove_record(self, record):
         if "path" in record:
             self._edit_link(record, "removeDocumentLink", "Shortcut removed. The original file is unchanged.")
@@ -365,9 +485,9 @@ class DocumentsView(AttachmentPanel):
         from ..attachments.preview import can_preview
         return can_preview(name) or super()._can_open(name)
 
-    def _click_name(self, row, column):
+    def _click_name(self, row):
         """! A filename opens the link. Other columns select it for management."""
-        if column == 0 and 0 <= row < len(self._records) and "path" in self._records[row]:
+        if 0 <= row < len(self._records) and "path" in self._records[row]:
             self._open_attachment()
 
     def _open_attachment(self):

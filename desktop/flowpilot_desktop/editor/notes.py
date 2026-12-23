@@ -1,36 +1,17 @@
 """! Shared, revision-aware note controls for the item dialog and project page."""
 
-from datetime import datetime
-
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QMenu, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
+from ..core.comment_text import _line_marker, editable_line_text
+from ..core.errors import WorkspaceError
+from ..core.list_outline import branch_destination
+from ..core.note_entries import note_entries
+from ..text_zoom import TextZoom
 from .comments import CommentComposer, CommentHistory, CommentSelectionBar
 from .model import item_path
-
-
-def _display_date(comment):
-    """! Return the sortable day and its label without timezone shifts on chosen dates."""
-    if day := comment.get('noteDate'):
-        year, month, number = day.split('-')
-        return day, f'{number}.{month}.{year}:'
-    stamp = comment['createdAt']
-    try:
-        local = datetime.fromisoformat(stamp).astimezone()
-        return local.date().isoformat(), local.strftime('%d %b %Y, %H:%M')
-    except (OSError, OverflowError, ValueError):
-        return stamp[:10], stamp
-
-
-def note_entries(item):
-    """! Yield the same dates and bodies for history and reports, newest first within a day."""
-    comments = item['comments']
-    entries = [(_display_date(comment), comment) for comment in reversed(comments)]
-    if any('noteDate' in comment for comment in comments):
-        # Keep the original storage order for ordinary histories and same-day ties.
-        entries.sort(key=lambda pair: pair[0][0], reverse=True)
-    for (_, stamp), comment in entries:
-        yield comment['id'], stamp, comment['body']
+from .note_formatting import NoteFormatting
+from .saved_lines import SavedLineActions
 
 
 class ItemNotes(QWidget):
@@ -49,11 +30,12 @@ class ItemNotes(QWidget):
         self._shown = None
         self._checking = False
         self.history = CommentHistory(
-            self._save_check if write else None, reorder=self._reorder if write else None, can_copy=can_copy,
+            self._save_check if write else None, reorder=self._reorder if write else None,
+            edit_line=self._edit_line if write else None, can_copy=can_copy,
         )
-        if write:
-            self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-            self.history.customContextMenuRequested.connect(self._menu)
+        self.line_actions = SavedLineActions(
+            self.history, self._current_item, write, self._reload, self._move_menu,
+        )
         self.toolbar = CommentSelectionBar(self.history)
         self.github_button = QPushButton("GitHub")
         self.github_button.setToolTip("Fetch and add selected GitHub comments or commit messages")
@@ -62,8 +44,12 @@ class ItemNotes(QWidget):
         self.github_button.clicked.connect(self._import_github)
         self.toolbar.add_button(self.github_button)
         self.composer = CommentComposer()
+        if write:
+            self.formatting = NoteFormatting(self.composer, self.history, self._current_item, self.line_actions)
         self.composer.post.clicked.connect(self._post)
         self.composer.setVisible(write is not None)
+        self._zoom = TextZoom(self, self.history, self.composer.editor)
+        self.history.itemDelegate().editor_created.connect(self._zoom.watch)
         layout = QVBoxLayout(self)
         layout.addWidget(self.toolbar)
         layout.addWidget(self.history, 1)
@@ -87,18 +73,39 @@ class ItemNotes(QWidget):
         state = (item_id, progress, item['comments'] if item else [])
         if state == self._shown:
             return
+        pending = self._pending_edit(item) if item and not changed else None
         self._shown = state
-        self.history.setAccessibleName('Saved updates' if progress else 'Saved comments')
-        if progress:
+        if progress and item.get('noteField') == 'pendingTasks':
+            self.history.setAccessibleName('Pending tasks')
+            self.composer.set_labels('Write a pending task', 'Save task')
+            empty = 'No pending tasks yet.'
+        elif progress:
+            self.history.setAccessibleName('Saved updates')
             self.composer.set_labels('Write a progress update', 'Save update')
+            empty = 'No progress updates yet.'
         else:
+            self.history.setAccessibleName('Saved comments')
             self.composer.set_labels('Write a comment', 'Post comment')
+            empty = 'No comments yet.'
         scroll = self.history.verticalScrollBar()
         previous = 0 if changed else scroll.value()
-        self.history.load(note_entries(item) if item else (),
-                          empty_text='No progress updates yet.' if progress else 'No comments yet.')
+        self.history.load(note_entries(item, include_styles=True) if item else (), empty_text=empty)
         self.history.doItemsLayout()
         scroll.setValue(previous)
+        if pending:
+            self.history.resume_edit(*pending)
+
+    def _pending_edit(self, item):
+        """! Restore typing across background refreshes only if the saved note is unchanged."""
+        index = self.history.currentIndex()
+        editor = self.history.indexWidget(index)
+        if editor is None:
+            return None
+        comment_id, line = index.data(Qt.ItemDataRole.UserRole)
+        original = next(note for note in self._shown[2] if note['id'] == comment_id)
+        if original in item['comments']:
+            return comment_id, line, editor.text(), editor.cursorPosition(), editor.pending_styles()
+        return None
 
     def _reload(self):
         self.load(self._current_item())
@@ -126,19 +133,17 @@ class ItemNotes(QWidget):
         if not self._write or not self._item_id or not self.composer.post.isEnabled():
             return
         editor = self.composer.editor
-        action = {'type': 'addComment', 'id': self._item_id, 'body': editor.body()}
-        if day := self.composer.note_date():
-            action['noteDate'] = day
-        if self._write(action):
+        action = {'type': 'addComment', 'id': self._item_id, **editor.note_fields(),
+                  'noteDate': self.composer.note_date()}
+        if self.line_actions.save(action):
             editor.clear()
             self.composer.set_draft_date(None)
-            self._reload()
             self.history.reveal_note(self._current_item()['comments'][-1]['id'])
 
     def _save_check(self, comment_id, line, checked):
         self._checking = True
         try:
-            saved = self._write({
+            saved = self.line_actions.save({
                 'type': 'setCommentCheck', 'id': self._item_id, 'commentId': comment_id,
                 'line': line, 'checked': checked,
             })
@@ -150,14 +155,8 @@ class ItemNotes(QWidget):
         finally:
             self._checking = False
 
-    def _menu(self, point):
+    def _move_menu(self, menu, location):
         """! Move only the selected saved line, never a row replaced during a refresh."""
-        row = self.history.itemAt(point)
-        location = row.data(Qt.ItemDataRole.UserRole) if row is not None else None
-        if location is None:
-            return
-        self.history.setCurrentItem(row)
-        menu = QMenu(self.history)
         projects = menu.addMenu('Move to project')
         by_id = {item['id']: item for item in self._items()}
         for project in by_id.values():
@@ -173,14 +172,37 @@ class ItemNotes(QWidget):
                 self._change_line('moveCommentLine', *location, projectId=action.data())
 
         projects.triggered.connect(move)
-        menu.aboutToHide.connect(menu.deleteLater)
-        menu.popup(self.history.viewport().mapToGlobal(point))
 
     def _reorder(self, comment_id, line, to_line):
-        return self._change_line('reorderCommentLine', comment_id, line, toLine=to_line)
+        """! Keep the dragged parent selected even when its whole branch moves."""
+        comment = next(c for c in self._current_item()['comments'] if c['id'] == comment_id)
+        try:
+            destination = branch_destination(comment['body'].split('\n'), line, to_line)
+        except WorkspaceError:
+            return False  # The target is a child of the line being dragged.
+        if self._change_line('reorderCommentLine', comment_id, line, toLine=to_line):
+            return destination
+        return False
+
+    def _edit_line(self, comment_id, line, text, *, styles=None):
+        """! Write a single saved line independently of the new note draft."""
+        fields = {}
+        if styles is not None:
+            # A typed prefix such as "1. " can turn a plain line into a list on save.
+            original = next(note for note in self._current_item()['comments'] if note['id'] == comment_id)
+            marker = _line_marker(original['body'].split('\n')[line])
+            skip = len(text) - len(editable_line_text(marker + text))
+            fields['lineStyles'] = [
+                {**run, 'start': max(0, run['start'] - skip), 'end': run['end'] - skip}
+                for run in styles if run['end'] > skip
+            ]
+        return self._change_line('editCommentLine', comment_id, line, text=text, **fields)
 
     def _change_line(self, command, comment_id, line, **target):
-        if self._write({'type': command, 'id': self._item_id, 'commentId': comment_id, 'line': line, **target}):
+        action = {'type': command, 'id': self._item_id, 'commentId': comment_id, 'line': line, **target}
+        if command != 'moveCommentLine':
+            return self.line_actions.save(action)
+        if self._write(action):
             self._reload()
             return True
         return False

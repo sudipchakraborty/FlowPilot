@@ -7,6 +7,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
 from .core.mailbox import mailbox
+from .core.note_entries import note_title
 from .notifications.smtp import send_message
 
 
@@ -14,14 +15,14 @@ class ProgressMailError(Exception):
     """! A setup or delivery problem safe to display without SMTP or credential details."""
 
 
-def report_filename(project_key: str) -> str:
+def report_filename(project_key: str, note_field="comments") -> str:
     """! Return a portable filename shared by Save As and the PDF attachment."""
     key = re.sub(r"[^A-Za-z0-9_-]+", "-", project_key)[:80].strip("-_") or "Project"
-    return f"{key}-Progress-Info.pdf"
+    return f"{key}-{note_title(note_field).replace(' ', '-')}.pdf"
 
 
 def send_progress_pdf(service, recipient: str, project_key: str, project_title: str, pdf: bytes,
-                      *, expected_settings=None) -> None:
+                      *, expected_settings=None, note_field="comments") -> None:
     """! Submit one report to the workspace relay without queuing or retrying it.
 
     @param service Workspace provider with settings() and credentials.password(settings).
@@ -30,6 +31,7 @@ def send_progress_pdf(service, recipient: str, project_key: str, project_title: 
     @param project_title Project title as shown in the report.
     @param pdf Rendered report bytes, never a local path.
     @param expected_settings Optional settings shown when the user chose the recipient.
+    @param note_field Project history shown in the subject and attachment name.
     @throws ProgressMailError Invalid input, unavailable configuration or unconfirmed delivery.
     """
     address = mailbox(recipient)
@@ -57,11 +59,12 @@ def send_progress_pdf(service, recipient: str, project_key: str, project_title: 
     message = EmailMessage()
     message["From"] = settings.sender
     message["To"] = address
-    message["Subject"] = f"Progress Info — {name[:250]}"
+    message["Subject"] = f"{note_title(note_field)} — {name[:250]}"
     message["Date"] = formatdate(usegmt=True)
     message["Message-ID"] = make_msgid(domain=settings.sender.rsplit("@", 1)[1])
-    message.set_content(f"Attached is the progress report for {name}.", cte="quoted-printable")
-    message.add_attachment(pdf, maintype="application", subtype="pdf", filename=report_filename(project_key))
+    description = "list of pending tasks" if note_field == "pendingTasks" else "progress report"
+    message.set_content(f"Attached is the {description} for {name}.", cte="quoted-printable")
+    message.add_attachment(pdf, maintype="application", subtype="pdf", filename=report_filename(project_key, note_field))
     try:
         send_message(settings, message, password=password)
     except smtplib.SMTPAuthenticationError:

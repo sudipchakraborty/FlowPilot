@@ -46,6 +46,8 @@ class WorkspaceViews(QTabWidget):
         self.activity_view = ActivityView(self)
         self.pert_view = PertView(self)
         self.progress_view = ProgressInfoView(items, write_progress, self, can_export=can_export)
+        self.pending_view = ProgressInfoView(items, write_progress, self, can_export=can_export, field="pendingTasks")
+        self.note_views = (self.progress_view, self.pending_view)
         self.documents_view = None
         tabs = (
             ("list", "List", self.list_view),
@@ -54,12 +56,12 @@ class WorkspaceViews(QTabWidget):
             ("activity", "Activity", self.activity_view),
             ("pert", "PERT", self.pert_view),
         )
-        self.view_keys = tuple(key for key, _, _ in tabs) + ("progress",)
+        self.view_keys = tuple(key for key, _, _ in tabs) + ("progress", "pending")
         for _, caption, view in tabs:
             self.addTab(view, caption)
             view.item_open_requested.connect(self.item_open_requested.emit)
-        self._progress_tab = self.addTab(self.progress_view, "Progress Info")
-        self.setTabVisible(self._progress_tab, False)
+        for view in self.note_views:
+            self.setTabVisible(self.addTab(view, view.title), False)
         # Omit the page and its key together. A saved Documents preference then
         # follows the host's normal fallback to List without loading any links.
         if can_open_files:
@@ -72,6 +74,7 @@ class WorkspaceViews(QTabWidget):
             self.view_keys += ("documents",)
             self._documents_tab = self.addTab(self.documents_view, "Documents")
             self.setTabVisible(self._documents_tab, False)
+        self.project_views = (*self.note_views, self.documents_view) if can_open_files else self.note_views
         self.list_view.move_dialog_requested.connect(self.move_dialog_requested.emit)
         self.list_view.item_child_requested.connect(self.item_child_requested.emit)
         self.list_view.item_update_requested.connect(self.item_update_requested.emit)
@@ -80,6 +83,14 @@ class WorkspaceViews(QTabWidget):
         self.board_view.item_child_requested.connect(self.item_child_requested.emit)
         self.board_view.status_requested.connect(self.status_requested.emit)
         self.board_view.create_requested.connect(self.create_requested.emit)
+
+    def resizeEvent(self, event):
+        """! Reduce tab padding on small displays to keep both note tabs and Documents in reach."""
+        compact = event.size().width() < 700
+        if compact != getattr(self, "_compact_tabs", False):
+            self._compact_tabs = compact
+            self.tabBar().setStyleSheet("QTabBar::tab { padding: 9px 7px; }" if compact else "")
+        super().resizeEvent(event)
 
     def showEvent(self, event):
         """! Catch up on folder additions even if the project opens on another tab."""
@@ -98,17 +109,17 @@ class WorkspaceViews(QTabWidget):
         with QSignalBlocker(self):
             # Qt can select the first unhidden tab while restoring a saved project view.
             selected = self.currentWidget()
-            if project is None and selected in (self.progress_view, self.documents_view):
+            if project is None and selected in self.project_views:
                 selected = self.list_view
-            self.setTabVisible(self._progress_tab, project is not None)
-            if self.documents_view is not None:
-                self.setTabVisible(self._documents_tab, project is not None)
+            for view in self.project_views:
+                self.setTabVisible(self.indexOf(view), project is not None)
             self.setCurrentWidget(selected)
         if self.documents_view is not None:
             self.documents_view.load(project)
         # Avoid building a large history until the user opens the notes tab.
-        if self.currentWidget() is self.progress_view or project is None:
-            self.progress_view.load(project)
+        for view in self.note_views:
+            if self.currentWidget() is view or project is None:
+                view.load(project)
 
     def refresh(self, snapshot, items=None, activity=None, *, project=None, pert_items=None):
         """! Refresh workspace views with the new snapshot and scoped results.

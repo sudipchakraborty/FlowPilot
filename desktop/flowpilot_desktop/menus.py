@@ -122,9 +122,9 @@ class WorkspaceMenuBar(QMenuBar):
         self._edit_project.setEnabled(project_selected and can_read)
         self._search.setEnabled(can_read)
         self._mailing_list.setEnabled(can_read)
-        self._views["progress"].setVisible(project_selected and can_read)
-        if "documents" in self._views:
-            self._views["documents"].setVisible(project_selected and can_read)
+        for key in ("progress", "pending", "documents"):
+            if key in self._views:
+                self._views[key].setVisible(project_selected and can_read)
         self._support.setEnabled(can_read)
         self._workspace_info.setEnabled(can_read)
         if hasattr(self, "_active_action"):

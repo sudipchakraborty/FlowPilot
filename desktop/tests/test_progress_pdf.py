@@ -88,6 +88,41 @@ class ProgressPdfTests(unittest.TestCase):
         self.assertEqual(compact.count("Q"), 1250)
         self.assertEqual(re.findall(r"Task-\d{3}", compact), [row[6:] for row in rows])
 
+    def test_nested_lists_indent_labels_text_and_checkboxes_beside_the_date(self):
+        rows = ["8. Parent", "\t8.1. Child", "\t\t8.1.1. Detail", "\tPlain",
+                "\t- Bullet", "\t- [x] Checked", "9. Sibling"]
+        document = self.report([("23.12.2026:", "\n".join(rows))])
+        text = document.getAllText(0).text()
+
+        def bounds(word):
+            return document.getSelectionAtIndex(0, text.index(word), len(word)).boundingRectangle()
+
+        self.assertLess(bounds("23.12.2026:").right(), bounds("8.").left())
+        self.assertAlmostEqual(bounds("8.").left(), bounds("9.").left(), delta=1)
+        self.assertLess(bounds("8.").left(), bounds("8.1.").left())
+        self.assertLess(bounds("8.1.").left(), bounds("8.1.1.").left())
+        self.assertLess(bounds("8.1.1.").right(), bounds("Detail").left())
+        self.assertAlmostEqual(bounds("8.1.").left(), bounds("Plain").left(), delta=1)
+        self.assertAlmostEqual(bounds("Bullet").left(), bounds("Checked").left(), delta=1)
+        self.assertGreater(bounds("Bullet").left(), bounds("Plain").left())
+        self.assertNotIn("[x]", text)
+
+    def test_nested_item_wraps_under_its_text_across_pages_and_handles_deep_pastes(self):
+        rows = ["\t\t4.12.7. " + "W" * 2600, "\t" * 100 + "8." * 100 + " Final"]
+        document = self.report([("23.12.2026:", "\n".join(rows))])
+        pages = [document.getAllText(i).text() for i in range(document.pageCount())]
+        self.assertGreater(len(pages), 1)
+        compact = "".join("".join(pages).split())
+        self.assertEqual(compact.count("4.12.7."), 1)
+        self.assertEqual(compact.count("W"), 2600)
+        # The extreme marker may itself span a page break and repeated headers.
+        self.assertEqual(compact.count("8."), 100)
+        self.assertIn("Final", compact)
+        self.assertIn("(continued)", pages[1])
+        first = document.getSelectionAtIndex(0, pages[0].index("W"), 1).boundingRectangle()
+        continued = document.getSelectionAtIndex(1, pages[1].index("W"), 1).boundingRectangle()
+        self.assertAlmostEqual(first.left(), continued.left(), delta=1)
+
     def test_page_breaks_preserve_long_words_and_all_lines(self):
         url = "https://example.test/" + "Q" * 3700 + "/end"
         rows = [f"Task-{i:03}" for i in range(115)]

@@ -29,7 +29,7 @@ ROLES = ("admin", "editor", "viewer")
 # View is an effective group permission. A direct account cannot assign it to itself.
 SESSION_ROLES = (*ROLES, "view")
 _WRITES = frozenset({"createItem", "updateItem", "moveItem", "deleteItem", "addComment", "importComments", "setCommentCheck",
-                     *DOCUMENT_LINK_ACTIONS,
+                     *DOCUMENT_LINK_ACTIONS, "editCommentLine", "changeComments",
                      "moveCommentLine", "reorderCommentLine", "attachmentAdd", "attachmentRename", "attachmentRemove"})
 _ADMIN = frozenset({"updateWorkspace", "saveStatus", "saveMember", "manageAccounts", "manageNotifications", "replaceWorkspace"})
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,79}")

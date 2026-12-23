@@ -2,6 +2,7 @@
 
 import json
 import os
+from functools import partial
 from html import escape
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from .background import BackgroundJob
 from .collaboration.accounts import authorize, permits
 from .controls import FilterBar, ToolbarCaption, WorkspaceActivity, WorkspaceSidebar, WorkspaceSummary, button, text_label
 from .core import JsonWorkspaceRepository, RevisionConflict, WorkspaceError, apply_action
+from .core.note_entries import note_title
 from .core.transfer import create_workspace_backup, export_workspace, read_workspace_export
 from .creation_shortcuts import add_creation_shortcuts
 from .dialogs import SearchDialog, WorkspaceSettingsDialog
@@ -31,6 +33,7 @@ from .profile_dialog import ProfileDialog
 from .selectors import filter_items, scoped_records
 from .theme import THEME_CHOICES, apply_theme
 from .views import WorkspaceViews
+from .views.progress_info import project_notes
 from .views.projects_view import ProjectsView
 from .workspace_transfer import WorkspaceTransfer
 
@@ -264,8 +267,9 @@ class WorkspaceWindow(QMainWindow):
         self.views.status_requested.connect(self._change_status)
         self.views.move_requested.connect(self._move_item)
         self.views.create_requested.connect(self.create_item)
-        self.views.progress_view.export_requested.connect(self._export_progress)
-        self.views.progress_view.send_requested.connect(self._send_progress)
+        for view in self.views.note_views:
+            view.export_requested.connect(partial(self._export_progress, field=view.field))
+            view.send_requested.connect(partial(self._send_progress, field=view.field))
         self.views.currentChanged.connect(lambda _: self.refresh())
         self.work_surface.addWidget(self.views)
         self.first_project = self._first_project_panel()
@@ -502,20 +506,18 @@ class WorkspaceWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "views") and self.views.currentWidget() in (self.views.progress_view, self.views.documents_view):
+        if hasattr(self, "views") and self.views.currentWidget() in self.views.project_views:
             self._size_project_header()
 
     def _size_project_header(self):
         """! Reserve space for project notes and documents on short laptop displays."""
-        project_tab = self.project_id is not None and self.views.currentWidget() in (
-            self.views.progress_view, self.views.documents_view,
-        )
+        project_tab = self.project_id is not None and self.views.currentWidget() in self.views.project_views
         compact = project_tab and self.height() < 720
         self.compact_heading.setVisible(compact)
         self.heading.setVisible(not compact)
         self.subtitle.setVisible(not compact and bool(self.subtitle.text()))
         if project_tab:
-            self.summary.setVisible(not compact and self.views.currentWidget() is self.views.progress_view)
+            self.summary.setVisible(not compact and self.views.currentWidget() in self.views.note_views)
 
     def _refresh_work_views(self, project, activity_view):
         snapshot = self.snapshot
@@ -525,12 +527,10 @@ class WorkspaceWindow(QMainWindow):
         self.filters.show_counts(len(visible), len(items))
         first_project = not snapshot["items"] and self.views.currentWidget() is self.views.list_view
         self.summary.refresh(items, snapshot["statuses"])
-        if self.views.currentWidget() not in (self.views.progress_view, self.views.documents_view):
+        if self.views.currentWidget() not in self.views.project_views:
             self.summary.setVisible(not activity_view and not first_project)
         self.filters.setVisible(not activity_view and not first_project and
-                                self.views.currentWidget() not in (
-                                    self.views.pert_view, self.views.progress_view, self.views.documents_view,
-                                ))
+                                self.views.currentWidget() not in (self.views.pert_view, *self.views.project_views))
         if self.new_item.property("primary") != (not first_project):
             self.new_item.setProperty("primary", not first_project)
             self.new_item.style().unpolish(self.new_item)
@@ -803,7 +803,8 @@ class WorkspaceWindow(QMainWindow):
             return
 
         self._saved_preferences = None
-        self.views.progress_view.clear_drafts()
+        for view in self.views.note_views:
+            view.clear_drafts()
         self._restore_preferences(preferences)
         if self.settings is not None and self.settings.status() != self.settings.Status.NoError:
             self._show_message(
@@ -838,7 +839,8 @@ class WorkspaceWindow(QMainWindow):
             "Double-click a work item to open its details. Choose Add child Item to add work under it.\n\n"
             "Open a project and use Gantt to view its dates or PERT to view its prerequisites. "
             "Set dates and scheduling details from the item editor. Press Ctrl+K to search.\n\n"
-            "Save project updates in Progress Info. Export a PDF or use Send to choose an address "
+            "Save project updates in Progress Info and open tasks in Pending Teask. "
+            "Export a PDF or use Send to choose an address "
             "from Edit → Mailing List. Choose GitHub to fetch and add selected comments.\n\n"
             "In Documents, use Upload to link files or Track folder to add links when files appear. "
             "FlowPilot checks that folder while the project is open and when you reopen it. "
@@ -861,7 +863,8 @@ class WorkspaceWindow(QMainWindow):
         """! Save against the displayed project and keep a failed draft available for retry."""
         if not self._can_edit or action["id"] != self.project_id:
             return False
-        feedback = self.views.progress_view.feedback
+        field = action.get("noteField", "comments")
+        feedback = next(view.feedback for view in self.views.note_views if view.field == field)
         feedback.hide()
         try:
             self.dispatch(action)
@@ -871,15 +874,16 @@ class WorkspaceWindow(QMainWindow):
             return False
         return True
 
-    def _export_progress(self):
+    def _export_progress(self, selected=None, date_range=None, *, field="comments"):
         """! Export the selected project's saved notes, excluding any unsaved draft."""
         from .progress_report import export_progress
 
-        project = self._current_progress_project()
+        project = self._current_progress_project(field)
         if project and self._can_export:
-            path = export_progress(self, project, self._read_for_report, self._protected_paths)
+            path = export_progress(self, project, self._read_for_report, self._protected_paths,
+                                   selected=selected, date_range=date_range)
             if path:
-                self.statusBar().showMessage(f"Progress Info exported to {path}", 8000)
+                self.statusBar().showMessage(f"{note_title(field)} exported to {path}", 8000)
 
     def _read_for_report(self):
         """! Recheck the active session after closing a potentially long-lived save dialog."""
@@ -891,17 +895,17 @@ class WorkspaceWindow(QMainWindow):
             self._end_revoked_session(error)
             raise
 
-    def _current_progress_project(self):
+    def _current_progress_project(self, field="comments"):
         if self._session_invalid or self.project_id is None:
             return None
-        return next((item for item in self.snapshot["items"] if item["id"] == self.project_id
-                     and item["kind"] == "project" and item["comments"]), None)
+        return next((project_notes(item, field) for item in self.snapshot["items"]
+                     if item["id"] == self.project_id and item["kind"] == "project" and item.get(field)), None)
 
-    def _send_progress(self):
+    def _send_progress(self, *, field="comments"):
         """! Ask the user to select a single recipient for this project's report."""
         from .progress_report import SendProgressDialog
 
-        project = self._current_progress_project()
+        project = self._current_progress_project(field)
         if not project or not self._can_edit:
             return
         setup = (lambda: self.open_settings(email=True)) if self._role == "admin" else None
@@ -909,7 +913,7 @@ class WorkspaceWindow(QMainWindow):
                                     setup=setup, parent=self)
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted:
-                self.statusBar().showMessage(f"Progress Info sent to {dialog.recipient.currentText()}", 8000)
+                self.statusBar().showMessage(f"{note_title(field)} sent to {dialog.recipient.currentText()}", 8000)
         finally:
             dialog.deleteLater()
 
