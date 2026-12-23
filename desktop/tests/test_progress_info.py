@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtCore import QBuffer, QDate, QIODevice, QPoint, QSettings, QTimer, Qt
+from PySide6.QtCore import QBuffer, QDate, QIODevice, QPoint, QSettings, QThreadPool, QTimer, Qt
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QPushButton, QTableView, QToolButton
@@ -33,6 +33,9 @@ class ProgressInfoTests(unittest.TestCase):
 
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # Navigating away from a deleted project starts an attachment listing.
+        # Let the reader close the fixture before Windows removes this directory.
+        self.addCleanup(lambda: self.assertTrue(QThreadPool.globalInstance().waitForDone(5000)))
         self.repo = JsonWorkspaceRepository(self.folder / "fixture.json", None)
         seed = perform(seed_data(), "addComment", id="first", body="- [ ] Inspect\n- [x] Cut")
         seed = perform(seed, "addComment", id="epic", body="ChildOnly")

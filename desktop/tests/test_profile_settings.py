@@ -88,7 +88,17 @@ class ProfileSettingsTest(unittest.TestCase):
 
     def close_window(self):
         if self.desktop.window:
-            self.desktop.window.close()
+            # The refresh after password rotation may still hold the temporary
+            # account file on Windows. Drain both readers before removing it.
+            window = self.desktop.window
+            window._choices_timer.stop()
+            window._sync_timer.stop()
+            for _ in range(500):
+                if not window._choices_job.running and not window._sync_job.running:
+                    break
+                QTest.qWait(10)
+            self.assertFalse(window._choices_job.running or window._sync_job.running)
+            window.close()
         self.desktop._resources.close()
         self.app.processEvents()
 

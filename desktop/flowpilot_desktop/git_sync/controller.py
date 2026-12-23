@@ -12,7 +12,9 @@ from ..core import WorkspaceError
 from .credentials import GitHubCredentials
 from .dialog import SyncDialog
 from .engine import SyncConfig, SyncEngine, state_directory
+from .publication import owns_publication, publish_signins
 from .remote import GitHubRemote
+from .replica import check_session
 
 
 def _sync(engine, notify, repository, **options):
@@ -22,6 +24,30 @@ def _sync(engine, notify, repository, **options):
         account = getattr(repository, "account", None)
         if account is not None:
             authorize(account.role, "export")
+        store = getattr(repository, "account_store", None)
+        if store is not None:
+            def check_settings():
+                # An older window may be finishing its last transfer after a
+                # different window withdrew consent. Check again under sync.lock.
+                saved = SyncConfig.load(engine.directory)
+                if saved != engine.config:
+                    raise WorkspaceError("Project sync settings changed. Reopen this workspace.")
+
+            def publish():
+                check_settings()
+                authorize(repository.account.role, "export")
+                publish_signins(engine, store, enabled=engine.config.share_signins)
+
+            options["before_upload"] = lambda: authorize(repository.account.role, "updateItem")
+            if store._read().replica:
+                options["before_transfer"] = lambda: check_session(engine, store, account)
+            elif owns_publication(engine):
+                # Password changes and revocations must reach other PCs even if
+                # an unrelated project conflict needs manual resolution.
+                options["before_transfer"] = publish
+            elif engine.config.share_signins:
+                options["before_transfer"] = check_settings
+                options["after_transfer"] = publish
         return engine.run(notify, **options), ""
     except WorkspaceError as error:
         return None, str(error)
@@ -36,17 +62,21 @@ class SyncController(QObject):
     @param window Local workspace window with live administrator authorization.
     @param directory Optional host-specific preferences directory.
     @param remote_factory Callable accepting repository, key and a credential provider.
+    @param replica_credentials Resolve an authorized GitHub login in this library on a receiving PC.
     """
 
     progress_changed = Signal(str)
     close_ready = Signal(str)
 
-    def __init__(self, window, *, directory=None, remote_factory=GitHubRemote):
+    def __init__(self, window, *, directory=None, remote_factory=GitHubRemote, replica_credentials=None):
         super().__init__()
         self.window = window
         self.path = window.workspace_path
         self.directory = directory or state_directory(self.path)
         self.remote_factory = remote_factory
+        store = getattr(window.repository, "account_store", None)
+        self.replica = bool(store is not None and store._read().replica)
+        self._credentials = replica_credentials if self.replica and replica_credentials else GitHubCredentials
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ProjectSync")
         self.messages = SimpleQueue()
         self.job = self.config = self.engine = self.conflict = self.dialog = None
@@ -79,7 +109,7 @@ class SyncController(QObject):
         self.config, self.conflict, self.engine = config, None, None
         self.check.setEnabled(False)
         if config and config.enabled:
-            auth = GitHubCredentials(self.path, config.repository)
+            auth = self._credentials(self.path, config.repository)
             remote = self.remote_factory(config.repository, config.key, auth)
             self.engine = SyncEngine(self.path, config, remote, self.directory)
             self.timer.start(config.interval * 1000)
@@ -96,6 +126,15 @@ class SyncController(QObject):
         self._authorize()
         if self.busy:
             raise WorkspaceError("Wait for the current check to finish.")
+        fixed = self.replica or (self.engine and (self.config.share_signins or owns_publication(self.engine)))
+        if fixed and ((forget and not self.replica) or not config.enabled or not self.config or
+                      config.repository.casefold() != self.config.repository.casefold()
+                      or config.key != self.config.key):
+            if self.replica:
+                raise WorkspaceError("This synced login is bound to the original project.")
+            raise WorkspaceError("Turn off sign-in sharing and finish syncing before changing the destination.")
+        if config.share_signins and (self.replica or not getattr(self.window.repository, "account_store", None)):
+            raise WorkspaceError("Enable sign-in sharing on the original computer.")
         credentials = GitHubCredentials(self.path, config.repository)
         if forget:
             credentials.forget()
@@ -199,7 +238,9 @@ class SyncController(QObject):
             self._report("Sync conflict · Review", detail)
         else:
             label = {"uploaded": "Uploaded", "downloaded": "Downloaded"}.get(result.action, "Synced")
-            self._report(f"{label} · {datetime.now():%H:%M}", "Project and attachments are in sync. Click for settings.")
+            detail = ("Project, attachments and sign-ins are in sync." if self.config.share_signins
+                      else "Project and attachments are in sync.")
+            self._report(f"{label} · {datetime.now():%H:%M}", detail + " Click for settings.")
         if final:
             self.shutdown()
             self.close_ready.emit(warning)

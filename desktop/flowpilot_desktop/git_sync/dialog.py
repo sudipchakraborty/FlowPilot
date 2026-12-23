@@ -20,7 +20,7 @@ class SyncDialog(QDialog):
         self.controller = controller
         self.setWindowTitle("Project sync")
         self.setMinimumWidth(460)
-        self.resize(540, 420)
+        self.resize(580, 420)
         layout = QVBoxLayout(self)
         layout.addWidget(text_label(controller.window.snapshot["workspace"]["name"], "heading"))
         self.status = text_label()
@@ -55,8 +55,13 @@ class SyncDialog(QDialog):
         fields.addRow("GitHub token", self.token)
         fields.addRow("", self.forget)
         layout.addLayout(fields)
-        note = text_label("Everyone with repository access can read project history and attachments. "
-                          "Sign in with Git or supply a token with Contents read and write access. "
+        self.share_signins = QCheckBox("Allow sign-in from other PCs")
+        self.sharing_notice = text_label(role="muted")
+        self.sharing_notice.setWordWrap(True)
+        layout.addWidget(self.share_signins)
+        layout.addWidget(self.sharing_notice)
+        note = text_label("Repository readers can see project history and attachments. "
+                          "Use Git or a token with Contents read and write access. "
                           "Tokens stay in Windows Credential Manager.", "muted")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -79,7 +84,48 @@ class SyncDialog(QDialog):
         self.enabled.setChecked(config.enabled if config else True)
         if not self.enabled.isChecked():
             self.save.setText("Save")
+        self._setup_sharing()
         self.refresh()
+
+    def _setup_sharing(self):
+        """! Preserve existing settings and keep replicas bound to their original project."""
+        config = self.controller.config
+        replica = getattr(self.controller, "replica", False)
+        store = getattr(self.controller.window.repository, "account_store", None)
+        self._can_share = not replica and store is not None
+        self._was_shared = bool(config and config.share_signins)
+        # The current target and GitHub credential must remain available until
+        # the original PC has published a revocation to that same repository.
+        fixed = replica or self._was_shared
+        self.repository.setReadOnly(fixed)
+        self.key.setReadOnly(fixed)
+        self.enabled.setDisabled(fixed)
+        self.forget.setDisabled(self._was_shared)
+        self.share_signins.setVisible(self._can_share)
+        self.share_signins.setChecked(self._can_share and self._was_shared)
+        self.share_signins.toggled.connect(self._sharing_changed)
+        self.enabled.toggled.connect(self._sharing_changed)
+        self.forget.toggled.connect(self._sharing_changed)
+        self._sharing_changed()
+
+    def _sharing_changed(self):
+        """! Show the consequences of publishing or revoking sign-ins before saving."""
+        available = self._can_share and self.enabled.isChecked() and not self.forget.isChecked()
+        self.share_signins.setEnabled(available)
+        warning = ""
+        if available and self.share_signins.isChecked():
+            warning = ("Private Git history keeps password verifiers for users who can export. "
+                       "Limit access to people you trust.")
+        if self._was_shared and self._can_share:
+            warning += " Turn off sharing and sync before changing the destination, removing the token or stopping sync."
+        self.sharing_notice.setText(warning.strip())
+        self.sharing_notice.setVisible(bool(warning))
+        self._fit_content()
+
+    def _fit_content(self):
+        """! Leave space for the disclosure and any wrapped status or conflict message."""
+        self.layout().activate()
+        self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))
 
     def refresh(self):
         """! Reflect in-flight work and only offer decisions for the current comparison."""
@@ -90,6 +136,7 @@ class SyncDialog(QDialog):
         self.remote.setVisible(bool(self.reviewed and self.reviewed.remote))
         for control in (self.local, self.remote, self.save):
             control.setEnabled(not service.busy)
+        self._fit_content()
 
     def _choose(self, side):
         reviewed = self.reviewed
@@ -109,7 +156,8 @@ class SyncDialog(QDialog):
     def _save(self):
         try:
             config = SyncConfig(self.repository.text().strip(), self.key.text().strip(),
-                                self.interval.currentData(), self.enabled.isChecked())
+                                self.interval.currentData(), self.enabled.isChecked(),
+                                share_signins=self.share_signins.isEnabled() and self.share_signins.isChecked())
             self.controller.configure(config, self.token.text().strip(), self.forget.isChecked())
         except (ValueError, OSError, WorkspaceError) as error:
             QMessageBox.warning(self, "Project sync", str(error))

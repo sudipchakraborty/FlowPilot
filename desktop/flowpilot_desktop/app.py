@@ -833,6 +833,8 @@ class WorkspaceWindow(QMainWindow):
             "Workspace settings → General → Change password.\n\n"
             "Choose Switch workspace and enter your username and password. The sidebar shows the workspaces "
             "available to that sign-in. For a network host, choose Join via LAN.\n\n"
+            "To sign in from another PC, select Edit → Project sync → Allow sign-in from other PCs and "
+            "Save and sync. On a new PC choose Open synced workspace at sign-in.\n\n"
             "Use File → Export workspace to copy the active workspace and File → Import workspace to open a separate copy.\n\n"
             "Choose Projects in the sidebar. Use the arrow to show children and + to add one. "
             "Double-click a project to open its work. Use Create project to start a new project.\n\n"

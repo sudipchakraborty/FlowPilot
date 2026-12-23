@@ -76,6 +76,10 @@ class _RememberSignInFields:
             self._autofilled = True
 
     def _username_edited(self, _text):
+        self.discard_autofill()
+
+    def discard_autofill(self):
+        """! Discard a password loaded for another user or destination without changing the vault."""
         if self._autofilled:
             self.password.setText("")
             self.password.mask()
@@ -140,10 +144,13 @@ class SignInDialog(QDialog):
     @param autofill Suppress saved passwords after sign-out or a failed startup check.
     @param authenticate_local Optional callback accepting username and password. It returns
         the authenticated session and vault scope. Omit for first setup or a fixed store.
+    @param authenticate_synced Optional callback accepting username, password, private repository,
+        workspace key and GitHub token. Return a verified session and its local vault scope.
     """
 
     def __init__(self, accounts, local_session, parent=None, *, remembered_sign_in=None, local_scope=None,
-                 local_recovery=None, switching=False, autofill=True, authenticate_local=None):
+                 local_recovery=None, switching=False, autofill=True, authenticate_local=None,
+                 authenticate_synced=None):
         super().__init__(parent)
         self.setWindowTitle("Switch workspace" if switching else "Open FlowPilot")
         self.session = None
@@ -152,6 +159,7 @@ class SignInDialog(QDialog):
         self.local_session = local_session
         self.local_recovery = local_recovery
         self._authenticate_local = authenticate_local
+        self._authenticate_synced = authenticate_synced
         self.setup = authenticate_local is None and not accounts.has_accounts()
         layout = QVBoxLayout(self)
         self.heading = text_label(role="heading")
@@ -170,6 +178,8 @@ class SignInDialog(QDialog):
         self.local_form.addRow("Password", self.local_password)
         self.local_form.addRow("Confirm password", self.repeat)
         self.local_form.addRow("Recovery email", self.local_email)
+        if authenticate_synced is not None:
+            self._add_synced_fields()
         self.local_open = button("", primary=True)
         self.local_forgot = button("Forgot password?")
         self.local_forgot.setAutoDefault(False)
@@ -253,16 +263,60 @@ class SignInDialog(QDialog):
         self._local_mode()
         self.local_user.setFocus()
 
+    def _add_synced_fields(self):
+        """! Offer an existing private workspace even on a PC with no local administrator."""
+        self.synced_button = button("Open synced workspace…")
+        self.synced_button.setCheckable(True)
+        self.synced_button.setAutoDefault(False)
+        self.synced_button.toggled.connect(self._toggle_synced)
+        self.synced_repository = _line("Private repository")
+        self.synced_repository.setPlaceholderText("owner/repository" if self.setup else "Blank for saved repositories")
+        self.synced_key = _line("Workspace key")
+        self.synced_key.setMaxLength(64)
+        self.synced_key.setPlaceholderText("Blank to search all")
+        self.synced_token = _line("GitHub token")
+        self.synced_token.setMaxLength(4096)
+        self.synced_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.synced_token.setPlaceholderText("Blank for saved Git sign-in")
+        self.token_notice = text_label("An entered GitHub token is saved separately in Windows Credential "
+                                       "Manager after sign-in.", "muted")
+        self.token_notice.setWordWrap(True)
+        self.finished.connect(self.synced_token.clear)
+        self.local_form.addRow(self.synced_button)
+        self.local_form.addRow("Private repository", self.synced_repository)
+        self.local_form.addRow("Workspace key", self.synced_key)
+        self.local_form.addRow("GitHub token", self.synced_token)
+        self.local_form.addRow(self.token_notice)
+
+    def _synced_mode(self):
+        return self._authenticate_synced is not None and self.synced_button.isChecked()
+
+    def _toggle_synced(self, enabled):
+        """! Never carry an autofilled password or a private token to another destination."""
+        self.local_memory.discard_autofill()
+        self.synced_token.clear()
+        self.repeat.clear()
+        self.local_password.mask()
+        self.local_feedback.clear()
+        back = "Back to account setup" if self.setup else "Back to local sign-in"
+        self.synced_button.setText(back if enabled else "Open synced workspace…")
+        self._local_mode()
+
     def _local_mode(self):
-        """! Show confirmation and recovery email only for first-time account creation."""
-        self.local_open.setText("Create administrator" if self.setup else "Sign in")
-        self.local_form.setRowVisible(self.repeat, self.setup)
-        self.local_form.setRowVisible(self.local_email, self.setup)
-        self.local_forgot.setVisible(not self.setup and self.local_recovery is not None)
+        """! Keep administrator setup, local recovery and synced sign-in mutually exclusive."""
+        synced = self._synced_mode()
+        creating = self.setup and not synced
+        self.local_open.setText("Create administrator" if creating else "Sign in")
+        self.local_form.setRowVisible(self.repeat, creating)
+        self.local_form.setRowVisible(self.local_email, creating)
+        self.local_forgot.setVisible(not self.setup and not synced and self.local_recovery is not None)
+        if self._authenticate_synced is not None:
+            for field in (self.synced_repository, self.synced_key, self.synced_token, self.token_notice):
+                self.local_form.setRowVisible(field, synced)
         self._tab_changed(self.tabs.currentIndex())
 
     def _recover_local(self):
-        if self.local_recovery is None or self.setup:
+        if self.local_recovery is None or self.setup or self._synced_mode():
             return
         recovery = self.local_recovery
         if getattr(recovery, "workspace_required", False) is True:
@@ -294,11 +348,24 @@ class SignInDialog(QDialog):
         finally:
             dialog.deleteLater()
 
+    def _open_synced(self, username, password):
+        """! Keep the GitHub token out of the workspace password vault and error messages."""
+        token = self.synced_token.text().strip()
+        self.synced_token.clear()
+        try:
+            return self._authenticate_synced(username, password, self.synced_repository.text().strip(),
+                                             self.synced_key.text().strip(), token)
+        except Exception as error:
+            if isinstance(error, WorkspaceError) and not any(s and s in str(error) for s in (token, password)):
+                raise
+            raise WorkspaceError("Could not open the synced workspace. Check the repository and GitHub access.") from None
+
     def _sign_in_local(self):
         user, password = self.local_user.text().strip(), self.local_password.text()
+        authenticate = self._open_synced if self._synced_mode() else self._authenticate_local
         try:
-            if self._authenticate_local is not None:
-                self.session, self.local_memory.scope = self._authenticate_local(user, password)
+            if authenticate is not None:
+                self.session, self.local_memory.scope = authenticate(user, password)
                 account = self.session.account
             else:
                 if self.setup:
@@ -313,7 +380,7 @@ class SignInDialog(QDialog):
                 self.local_feedback.setText("Incorrect username or password.")
             else:
                 self.local_feedback.setText(str(error))
-            if self.setup and self.accounts.has_accounts():
+            if self.setup and not self._synced_mode() and self.accounts.has_accounts():
                 self.setup = False
                 self._local_mode()
             return
@@ -325,7 +392,8 @@ class SignInDialog(QDialog):
 
     def _tab_changed(self, index):
         """! Fit only the visible form and route Return through its default button once."""
-        self.heading.setText("Create the first administrator" if self.setup and index == 0 else "Sign in to FlowPilot")
+        creating = self.setup and index == 0 and not self._synced_mode()
+        self.heading.setText("Create the first administrator" if creating else "Sign in to FlowPilot")
         for i in range(self.tabs.count()):
             vertical = QSizePolicy.Policy.Minimum if i == index else QSizePolicy.Policy.Ignored
             self.tabs.widget(i).setSizePolicy(QSizePolicy.Policy.Preferred, vertical)

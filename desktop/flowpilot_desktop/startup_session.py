@@ -28,13 +28,15 @@ class StartupSession:
     @param settings Per-user preferences. Never contains a password or session token.
     @param key Library-specific settings key.
     @param vault Optional remembered sign-in adapter.
+    @param synced Optional online verifier for a previously restored private project.
     """
 
-    def __init__(self, library, settings, key, vault):
+    def __init__(self, library, settings, key, vault, *, synced=None):
         self.library = library
         self.settings = settings
         self.key = key
         self.vault = vault
+        self.synced = synced
         self._active = None
         self.autofill = True
 
@@ -172,7 +174,13 @@ class StartupSession:
                     return None
         if not isinstance(saved, tuple) or len(saved) != 2:
             return None
-        account = self.library.accounts(source).authenticate(*saved)
+        store = self.library.accounts(source)
+        if store._read().replica:
+            if not self.synced or source != path:
+                return None
+            account = self.synced.resume(path, *saved)
+        else:
+            account = store.authenticate(*saved)
         identity = account_key(self.library, source, account)
         if route is not None and identity != route.get("account"):
             return None

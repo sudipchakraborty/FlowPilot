@@ -17,10 +17,12 @@ from ..core import WorkspaceError
 
 
 MAX_PACKAGE_BYTES = 100 * 1024 * 1024
+MAX_SIGNIN_BYTES = 256 * 1024
 _BLOCK = 3 * 256 * 1024  # No intermediate padding when streaming Base64.
 _METADATA_LIMIT = 8 * 1024 * 1024
 _REPOSITORY = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}")
 _KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_WORKSPACE_FILE = re.compile(rf"workspaces/({_KEY.pattern})\.(flowpilot|signin\.json)")
 _REVISION = re.compile(r"[0-9a-f]{40}")
 
 
@@ -44,10 +46,12 @@ def validate_target(repository: str, key: str) -> None:
         raise ValueError("Use 1–64 letters, digits, underscores or hyphens for the workspace key.")
 
 
-def _check_size(size):
+def _check_size(size, signin=False):
     if type(size) is not int or size < 1:
-        raise RemoteError("The workspace package size is invalid.")
-    if size > MAX_PACKAGE_BYTES:
+        raise RemoteError("The workspace file size is invalid.")
+    if signin and size > MAX_SIGNIN_BYTES:
+        raise RemoteError("The workspace sign-in file exceeds the 256 KiB limit.")
+    if not signin and size > MAX_PACKAGE_BYTES:
         raise RemoteError("The workspace package exceeds the 100 MiB GitHub sync limit.")
 
 
@@ -55,6 +59,14 @@ def _revision(value):
     if not isinstance(value, str) or not _REVISION.fullmatch(value):
         raise RemoteError("The GitHub file revision is invalid.")
     return value
+
+
+def _file_revision(entry, signin):
+    """! Validate an individual tree entry before trusting its immutable blob ID."""
+    if entry.get("type") != "blob" or entry.get("mode") not in ("100644", "100755"):
+        raise RemoteError("The sync destination must be a regular file.")
+    _check_size(entry.get("size"), signin)
+    return _revision(entry.get("sha"))
 
 
 def _blob_hash(size):
@@ -92,24 +104,31 @@ def _upload(prefix, stream, size, digest):
 
 
 class GitHubRemote:
-    """! One private workspace package on the repository's default branch.
+    """! One private workspace file on the repository's default branch.
 
     @param repository GitHub owner/name, without URL or .git suffix.
     @param key Stable sharing key identifying workspaces/<key>.flowpilot.
     @param token Provider returning a GitHub credential for the current Windows user.
+    @param signin Select the bounded sign-in file associated with this key.
     @note Use serially from a worker thread. Packages are limited to 100 MiB.
     """
 
-    def __init__(self, repository: str, key: str, token: Callable[[], str]):
+    def __init__(self, repository: str, key: str, token: Callable[[], str], *, signin=False):
         try:
             validate_target(repository, key)
         except ValueError as error:
             raise RemoteError(str(error)) from None
         self.repository = repository
-        self.path = f"workspaces/{key}.flowpilot"
+        self.key = key
+        self._signin = signin
+        self.path = f"workspaces/{key}." + ("signin.json" if signin else "flowpilot")
         self._token = token
         self._cached = None
         self._retry_after = 0
+
+    def signins(self):
+        """! Address this key's sign-in file without changing the package client or its cache."""
+        return GitHubRemote(self.repository, self.key, self._token, signin=True)
 
     @contextmanager
     def _api(self, *, transfer=False):
@@ -167,8 +186,8 @@ class GitHubRemote:
         finally:
             connection.close()
 
-    def head(self) -> str | None:
-        """! Check metadata only. Return None solely for an absent package or empty repo."""
+    def _tree(self):
+        """! Read just the recognized workspace entries from one complete, verified Git tree."""
         with self._api() as (request, branch):
             conditional = self._cached and self._cached[0] == branch
             response = request(f"/git/trees/{quote(branch, safe='')}?recursive=1",
@@ -182,24 +201,43 @@ class GitHubRemote:
             self._cached = None
             if response.status == 409:
                 if str(data.get("message", "")).lower().rstrip(".") == "git repository is empty":
-                    return None
+                    return {}
                 raise RemoteError("GitHub could not read the repository's default branch.")
             if data.get("truncated") is not False or not isinstance(data.get("tree"), list):
                 raise RemoteError("GitHub returned an incomplete workspace listing.")
-            revision = None
+            files = {}
             for entry in data["tree"]:
                 if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
                     raise RemoteError("GitHub returned invalid file metadata.")
-                if entry["path"] == self.path:
-                    if entry.get("type") != "blob" or entry.get("mode") not in ("100644", "100755"):
-                        raise RemoteError("The sync destination must be a regular file.")
-                    _check_size(entry.get("size"))
-                    revision = _revision(entry.get("sha"))
-                    break
+                match = _WORKSPACE_FILE.fullmatch(entry["path"])
+                if match:
+                    target = (match[1], match[2] == "signin.json")
+                    if target in files:
+                        raise RemoteError("GitHub returned duplicate workspace entries.")
+                    files[target] = entry
             etag = response.getheader("ETag")
             if etag and re.fullmatch(r'(?:W/)?"[!#-~]{1,512}"', etag):
-                self._cached = branch, etag, revision
-            return revision
+                self._cached = branch, etag, files
+            return files
+
+    def head(self) -> str | None:
+        """! Return the configured file's revision or None for an absent file or empty repo."""
+        entry = self._tree().get((self.key, self._signin))
+        return _file_revision(entry, self._signin) if entry is not None else None
+
+    def catalog(self) -> dict[str, tuple[str, str | None]]:
+        """! List package and optional sign-in blob IDs together, never orphaned sign-ins.
+
+        @return Workspace keys mapped to (project revision, sign-in revision or None).
+        """
+        files = self._tree()
+        result = {}
+        for (key, signin), entry in files.items():
+            if not signin:
+                companion = files.get((key, True))
+                result[key] = (_file_revision(entry, False),
+                               _file_revision(companion, True) if companion is not None else None)
+        return result
 
     def fetch(self, revision: str, destination: Path) -> None:
         """! Fetch the exact immutable blob and publish it only after verifying its Git ID."""
@@ -207,17 +245,18 @@ class GitHubRemote:
         with self._api(transfer=True) as (request, _):
             response = request(f"/git/blobs/{revision}", extra={"Accept": "application/vnd.github.raw+json"})
             if response.length is not None:
-                _check_size(response.length)
+                _check_size(response.length, self._signin)
+            limit = MAX_SIGNIN_BYTES if self._signin else MAX_PACKAGE_BYTES
             temporary = None
             try:
                 with NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
                     temporary = Path(stream.name)
                     size = 0
-                    while block := response.read(_BLOCK):
+                    while block := response.read(min(_BLOCK, limit - size + 1)):
                         size += len(block)
-                        _check_size(size)
+                        _check_size(size, self._signin)
                         stream.write(block)
-                    _check_size(size)
+                    _check_size(size, self._signin)
                     digest = _blob_hash(size)
                     stream.seek(0)
                     while block := stream.read(_BLOCK):
@@ -237,7 +276,7 @@ class GitHubRemote:
         @param expected Existing blob SHA or None to create a new file only.
         @throws RemoteConflict A concurrent change prevented publication.
         """
-        metadata = {"message": "Sync FlowPilot workspace"}
+        metadata = {"message": "Sync FlowPilot workspace sign-ins" if self._signin else "Sync FlowPilot workspace"}
         if expected is not None:
             metadata["sha"] = _revision(expected)
         try:
@@ -246,7 +285,7 @@ class GitHubRemote:
             raise RemoteError("Cannot open the local workspace package.") from None
         with stream:
             size = os.fstat(stream.fileno()).st_size
-            _check_size(size)
+            _check_size(size, self._signin)
             digest = _blob_hash(size)
             with self._api(transfer=True) as (request, branch):
                 prefix = json.dumps({**metadata, "branch": branch}).encode()[:-1] + b',"content":"'

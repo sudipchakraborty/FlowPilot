@@ -3,7 +3,6 @@
 import os
 from contextlib import ExitStack
 from dataclasses import replace
-from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
@@ -23,6 +22,7 @@ from .connections import CollaborationPane, SignInDialog
 from .core import JsonWorkspaceRepository, WorkspaceError
 from .create_workspace_dialog import CreateWorkspaceDialog
 from .git_sync.controller import SyncController
+from .git_sync.sign_in import SyncedSignIn
 from .git_sync.snapshot import LocalAttachments
 from .library_recovery import LibraryRecovery
 from .notifications import NotificationService
@@ -114,17 +114,20 @@ class DesktopWorkspaces:
     @param restore Whether to select the last active workspace on startup.
     @param protected_paths Other application files that user exports may not overwrite.
     @param launch_arguments Relaunch flags for the interactive app. Omit for offline embedding.
+    @param synced Optional per-library discovery and remote sign-in service.
     """
 
     def __init__(self, library: WorkspaceLibrary, initial_source: Path, *, settings_factory=QSettings,
-                 remember=None, restore=True, protected_paths=(), icon=None, launch_arguments=None):
+                 remember=None, restore=True, protected_paths=(), icon=None, launch_arguments=None, synced=None):
         self.library = library
         self.initial_source = initial_source
         self._settings_factory = settings_factory
         self._preferences = settings_factory()
         library_key = _settings_key(os.path.normcase(str(library.home)))
         self._selection_key = "activeWorkspace/" + library_key
-        self._startup = StartupSession(library, self._preferences, "startupSession/" + library_key, remember)
+        self.synced = synced or SyncedSignIn(library)
+        self._startup = StartupSession(library, self._preferences, "startupSession/" + library_key, remember,
+                                       synced=self.synced)
         selected = self._preferences.value(self._selection_key, "", type=str) if restore else ""
         self.active_path = library.restore(selected)
         self._selection_missing = selected != library.identifier(self.active_path)
@@ -186,15 +189,18 @@ class DesktopWorkspaces:
         switching = self.window is not None
         if opening:
             opening.set_stage("Preparing sign-in…")
-        # A targeted open and the first administrator setup stay bound to one file.
-        # Normal manual sign-in (including Switch workspace) resolves the ID locally.
+        # A targeted launch stays bound to its named file. On an ordinary launch,
+        # users can also restore a private project before creating a local account.
         current = (self.window.workspace_path or self.library.home) if switching else self.active_path
-        automatic = not self._explicit_launch and path == current and self.library.has_children()
+        searchable = not self._explicit_launch and path == current
+        automatic = searchable and self.library.has_children()
         local = None if automatic else self._services(path)
+        if searchable and not automatic and local.accounts.has_accounts() and self.synced.configured():
+            automatic = True
 
-        def authenticate_local(username, password):
+        def authenticate_local(username, password, *remote):
             nonlocal local
-            target, actor = self._check_login(dialog, path, username, password)
+            target, actor = self._check_login(dialog, path, username, password, *remote)
             local = self._services(target)
             return local.session(local.accounts.resolve(actor)), local.scope
 
@@ -204,6 +210,7 @@ class DesktopWorkspaces:
             local_recovery=local.recovery if local else LibraryRecovery(self.library, self._services),
             switching=switching, autofill=False,
             authenticate_local=authenticate_local if automatic else None,
+            authenticate_synced=authenticate_local if searchable else None,
         )
         try:
             if opening:
@@ -217,17 +224,26 @@ class DesktopWorkspaces:
         finally:
             dialog.deleteLater()
 
-    def _check_login(self, dialog, preferred, username, password):
-        """! Keep Qt responsive when several independent logins share a username."""
+    def _check_login(self, dialog, preferred, username, password, *remote):
+        """! Local credentials take priority. Explicit remote requests skip that search."""
+        def authenticate():
+            if not remote:
+                try:
+                    return self.library.authenticate(username, password, preferred=preferred)
+                except WorkspaceError as error:
+                    if error.status != 401 or not self.synced.configured():
+                        raise
+            return self.synced.open(username, password, *remote)
+
         progress = OperationProgress("Signing in", dialog)
         delay = QTimer(progress)
         delay.setSingleShot(True)
-        delay.timeout.connect(lambda: progress.set_stage("Checking your credentials…"))
+        delay.timeout.connect(lambda: progress.set_stage("Checking access to your workspaces…"))
         visible = dialog.isVisible()
         dialog.setEnabled(False)
         delay.start(350)
         try:
-            result = progress.wait_for(partial(self.library.authenticate, preferred=preferred), username, password)
+            result = progress.wait_for(authenticate)
         finally:
             delay.stop()
             progress.hide()
@@ -274,7 +290,7 @@ class DesktopWorkspaces:
 
             dialog = CreateWorkspaceDialog(
                 lambda name: self.library.create_for(name, current, account), self.window, username=account.username,
-                independent=independent, separate=account.separate_login,
+                independent=independent, separate=account.separate_login or account.synced,
             )
             try:
                 if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -473,7 +489,7 @@ class DesktopWorkspaces:
                 opening.hide()
             if self._updates is not None:
                 if allow_transfers:
-                    window.attach_project_sync(SyncController(window))
+                    window.attach_project_sync(SyncController(window, replica_credentials=self.synced.credentials))
                     self._resources.callback(window.project_sync.shutdown)
                 self._updates.attach(window, window.workspace_menu.help_menu, activity=window.activity.set_update)
                 self._resources.callback(self._updates.detach)

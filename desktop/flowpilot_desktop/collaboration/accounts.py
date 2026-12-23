@@ -51,6 +51,7 @@ class Account:
     _link: OwnerLink | None = field(default=None, repr=False, compare=False)
     is_group_alias: bool = field(default=False, compare=False)
     separate_login: bool = field(default=False, compare=False)
+    synced: bool = field(default=False, compare=False)
 
 
 def _identity(record: dict) -> str:
@@ -70,6 +71,7 @@ class _AccountData:
     groups: dict[str, AccessGroup] = field(default_factory=dict)
     policy: GroupPolicy = field(default_factory=GroupPolicy)
     scope: str | None = None
+    replica: tuple[str, str] | None = None
 
     def owner(self, workspace: str) -> OwnerLink | None:
         """! Resolve a local or linked owner without loading the owner's credentials."""
@@ -124,6 +126,8 @@ def _password_hash(password: bytes, salt: str) -> str:
 
 def _matches_password(record, secret):
     """! Include the normal password work even when the submitted ID has no active login."""
+    if record and "syncedRevision" in record:
+        return False  # A synced session is never a reusable local or LAN password.
     salt = record["salt"] if record is not None else "0" * 32
     target = record["hash"] if record is not None else "0" * 64
     return hmac.compare_digest(target, _password_hash(secret, salt)) and record is not None
@@ -144,6 +148,8 @@ def _account(username: str, record: dict) -> Account:
 
 
 def _verify_current_password(record: dict, value: str) -> bytes:
+    if "syncedRevision" in record:
+        raise WorkspaceError("Manage this login on the original computer.")
     try:
         secret = _password(value)
     except WorkspaceError:
@@ -206,6 +212,8 @@ class AccountStore:
         try:
             with self.path.open(encoding="utf-8") as stream:
                 data = json.load(stream)
+            if isinstance(data, dict) and data.get("version") == 5:
+                return self._read_replica(data)
             if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2, 3, 4)
                     or ("groupAccess" in data) != (data["version"] >= 3)):
                 raise ValueError("Invalid account store version")
@@ -284,7 +292,25 @@ class AccountStore:
         except (ValueError, RecursionError, WorkspaceError) as error:
             raise WorkspaceError("The FlowPilot account store is invalid.", code="invalid_accounts", status=500) from error
 
+    def _read_replica(self, data):
+        """! A downloaded copy holds session generations only, never a local password or superuser."""
+        from ..git_sync.remote import validate_target
+        repo, key, records = data.get("repository"), data.get("key"), data.get("accounts")
+        if (self._library_home or type(data["version"]) is not int or not isinstance(records, dict)
+                or set(data) != {"version", "repository", "key", "accounts"}):
+            raise ValueError("Invalid synced workspace")
+        validate_target(repo, key)
+        for name, row in records.items():
+            if (_username(name) != name or not isinstance(row, dict)
+                    or set(row) != {"role", "stamp", "syncedRevision"} or row["role"] not in ROLES
+                    or not all(isinstance(v, str) for v in row.values())
+                    or not _SALT.fullmatch(row["stamp"]) or not _HASH.fullmatch(row["syncedRevision"])):
+                raise ValueError("Invalid synced session")
+        return _AccountData(records=records, replica=(repo.casefold(), key))
+
     def _write(self, data: _AccountData) -> None:
+        if data.replica:
+            raise WorkspaceError("Manage synced accounts on the original computer.", status=403)
         # Legacy clients must reject stores carrying restrictions they cannot enforce.
         version = 2 if any("accessStamp" in record for record in data.records.values()) else 1
         document = {"version": version, "accounts": data.records}
@@ -387,7 +413,8 @@ class AccountStore:
         # its snapshot here needs no nested lock or recursive workspace resolution.
         name = record.get("ownerUsername", name)
         source = self._source_store(record["ownerWorkspace"])._read().records.get(name)
-        if source is None or "ownerWorkspace" in source or _identity(source) != record["identity"]:
+        if (source is None or "ownerWorkspace" in source or "syncedRevision" in source
+                or _identity(source) != record["identity"]):
             raise credentials_required()
         login = login_at(source, self._workspace_key)
         return {**login, "role": record["role"], "separate": login is not source}
@@ -398,6 +425,7 @@ class AccountStore:
         if "ownerWorkspace" in grant:
             link = OwnerLink(grant["ownerWorkspace"], grant.get("ownerUsername", name), grant["identity"])
         return replace(_account(name, record), _grant=(self.path, grant.get("accessStamp", "")), _link=link,
+                       synced="syncedRevision" in record,
                        is_group_alias=link is not None and grant["role"] != "admin",
                        separate_login=link is not None and record.get("separate", False))
 
@@ -405,7 +433,7 @@ class AccountStore:
         """! Check the live grant. Credential-only checks are for already authorized owner links."""
         if actor is None:
             # Existing workspaces remain usable until their owner enables named accounts.
-            if not data.records:
+            if not data.records and not data.replica:
                 return Account("local", "admin")
             raise credentials_required()
         if actor._grant and actor._grant[0] == self.path:
@@ -458,7 +486,7 @@ class AccountStore:
     def has_accounts(self) -> bool:
         """! Report whether named access has been enabled for this workspace."""
         with self._locked_data() as data:
-            return bool(data.records)
+            return bool(data.records or data.replica)
 
     def authorize_mail_settings(self, actor):
         """! Protect the library administrator's reset route from other workspace admins."""
@@ -477,7 +505,7 @@ class AccountStore:
         secret = _password(password)
         address = "" if email is None else _recovery_email(email)
         with self._locked_data() as data:
-            if data.records:
+            if data.records or data.replica:
                 raise WorkspaceError("The workspace already has an administrator.", status=409, code="already_configured")
             record = self._changed_record("admin", secret)
             if address:
@@ -520,7 +548,10 @@ class AccountStore:
         checked = set()
         for destination, store in stores:
             try:
-                grant = store._grants(store._read()).get(name)
+                data = store._read()
+                if data.replica:
+                    continue
+                grant = store._grants(data).get(name)
                 if grant is None or not grant.get("enabled", True):
                     continue
                 record = store._login_record(name, grant)

@@ -27,6 +27,11 @@ class LocalWorkspace:
         self.attachments = None if attachment_service is None else _AuthorizedAttachments(attachment_service, self)
 
     @property
+    def account_store(self):
+        """! Supply the host account resolver to local sync workers only."""
+        return self._accounts
+
+    @property
     def account(self) -> Account:
         """! Return the live identity, or the unconfigured workspace's local owner."""
         # Background refreshes must never observe a partially rotated session.

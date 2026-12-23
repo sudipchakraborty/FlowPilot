@@ -45,8 +45,12 @@ class GitHubCredentials:
         self.vault = vault if vault is not None else RememberedSignIn("FlowPilot GitHub")
 
     def __call__(self):
+        return self.saved_token() or git_login()
+
+    def saved_token(self):
+        """! Read just this workspace's optional vault entry without prompting Git."""
         saved = self.vault.load(self.scope) if self.vault.available else None
-        return saved[1] if saved else git_login()
+        return saved[1] if saved else ""
 
     def save(self, token):
         """! Replace a credential only on explicit input."""

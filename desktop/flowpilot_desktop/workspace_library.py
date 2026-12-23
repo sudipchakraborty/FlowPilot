@@ -135,6 +135,8 @@ class WorkspaceLibrary:
     def personal_choices(self, current: Path, account: Account):
         """! Keep a stable order as the user switches. Omit unrelated or broken stores."""
         owner = self._identity(current, account)
+        if account.synced:
+            return [(current, self._names([current])[current], True)]
         source = self.source_path(owner.workspace)
         allowed = []
         for path in self._paths():
@@ -233,6 +235,8 @@ class WorkspaceLibrary:
         @param account Live local user. Only this user receives the new admin grant.
         """
         link = self._identity(current, account)
+        if account.synced:
+            raise WorkspaceError("Use a separate password to create a local workspace from a synced sign-in.")
         # Serialize publication with account deletion. A removal must see either
         # the published grant or an account that never created a workspace.
         original = self.accounts(self.source_path(link.workspace))

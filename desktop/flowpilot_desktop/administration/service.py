@@ -141,6 +141,8 @@ class SuperuserService(GroupAdministration):
             for path, name in self.library.choices(self.library.home):
                 key = self.library.identifier(path)
                 data = self.library.accounts(path)._read() if key else stores[""][1]
+                if data.replica:
+                    continue  # Accounts and ownership belong to the publishing computer.
                 # Snapshot files are atomically replaced. Never wait for a repository
                 # lock while holding an account lock. The writer verifies revisions.
                 snapshot = _read_json(path)

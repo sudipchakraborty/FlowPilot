@@ -30,16 +30,22 @@ class SyncConfig:
     key: str
     interval: int = 60
     enabled: bool = True
+    share_signins: bool = False
 
     def __post_init__(self):
         validate_target(self.repository, self.key)
         if type(self.interval) is not int or self.interval not in (10, 60) or type(self.enabled) is not bool:
             raise ValueError("Choose a sync interval of 10 seconds or 1 minute.")
+        if type(self.share_signins) is not bool or (self.share_signins and not self.enabled):
+            raise ValueError("Turn off sign-in sharing and finish syncing before disabling project sync.")
 
     def save(self, directory):
         """! Store only non-secret options for the selected workspace on this computer."""
         directory.mkdir(parents=True, exist_ok=True)
-        write_json_atomically(directory / "settings.json", asdict(self))
+        settings = asdict(self)
+        if not self.share_signins:
+            settings.pop("share_signins")  # Keep ordinary project settings readable on older installations.
+        write_json_atomically(directory / "settings.json", settings)
 
     @classmethod
     def load(cls, directory):
@@ -95,13 +101,17 @@ class SyncEngine:
         write_json_atomically(self.state, {"digest": digest, "head": revision, "signature": signature})
         return Outcome(action)
 
-    def run(self, notify=lambda message: None, *, resolution=None, reviewed=None, verify=False):
+    def run(self, notify=lambda message: None, *, resolution=None, reviewed=None, verify=False,
+            before_transfer=None, after_transfer=None, before_upload=None):
         """! Perform one serialized comparison. A failed transfer leaves the previous baseline intact.
 
         @param notify Background-safe progress callback.
         @param resolution Optional explicit choice of local or remote during conflict resolution.
         @param reviewed Conflict pair accompanying the user's choice.
         @param verify Recompute the content hash even when metadata suggests the file is unchanged.
+        @param before_transfer Optional authorization check under the workspace sync lock.
+        @param after_transfer Optional publisher called after a successful comparison.
+        @param before_upload Optional live write permission check after preparing the package.
         """
         if not self.config.enabled:
             return Outcome("disabled")
@@ -110,11 +120,16 @@ class SyncEngine:
             _acquire_lock(lock)
             try:
                 with TemporaryDirectory(dir=self.directory, prefix=".transfer-") as temporary:
-                    return self._compare(Path(temporary), notify, resolution, reviewed, verify)
+                    if before_transfer:
+                        before_transfer()
+                    result = self._compare(Path(temporary), notify, resolution, reviewed, verify, before_upload)
+                    if after_transfer and not result.conflict:
+                        after_transfer()
+                    return result
             finally:
                 _release_lock(lock)
 
-    def _compare(self, folder, notify, resolution, reviewed, verify):
+    def _compare(self, folder, notify, resolution, reviewed, verify, before_upload):
         notify("Checking remote project…")
         base = self._base()
         head = self.remote.head()
@@ -155,6 +170,8 @@ class SyncEngine:
         elif head and local == base.get("digest") and not resolution:
             return self._commit(local, head, stamp, "current")
 
+        if before_upload:
+            before_upload()
         notify("Uploading project and attachments…")
         uploaded = self.remote.push(outgoing, head)
         # A later local edit remains dirty because we commit the pre-upload stamp.
