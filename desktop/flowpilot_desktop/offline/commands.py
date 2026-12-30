@@ -8,6 +8,8 @@ from ..core.schema import KINDS
 
 COMMAND_HELP = """Commands
   list projects
+  list items
+  list tasks
   create project "Panel upgrade"
   create task "Check wiring" under FP-1
   open FP-1
@@ -17,7 +19,21 @@ COMMAND_HELP = """Commands
   move FP-2 root
   delete FP-1
 
-Use an item key or quote an exact title. Commands run inside FlowPilot."""
+Use a key or quote an exact title. Exact commands run immediately inside FlowPilot.
+
+In Auto or Local Qwen, try one request at a time
+  Please create a project called River Bridge
+  Add a task called Review drawings under River Bridge
+  Set FP-2 to high priority
+  Assign FP-2 to Avery Park
+  Make FP-2 due tomorrow
+  Add a progress update to FP-1: Drawings approved
+
+Review Qwen's proposed change before choosing Apply. Type help for these examples."""
+
+
+class CommandSyntaxError(ValueError):
+    """! The text did not use the exact grammar and may be a natural-language request."""
 
 
 @dataclass(frozen=True)
@@ -28,9 +44,16 @@ class Command:
     action: dict | None = None
     open_id: str | None = None
     delete_id: str | None = None
+    project_id: str | None = None
+
+    @property
+    def changes_workspace(self):
+        """! Identify both ordinary changes and a proposed deletion awaiting confirmation."""
+        return self.action is not None or self.delete_id is not None
 
 
-def _item(snapshot, target):
+def resolve_item(snapshot, target):
+    """! Look up an item by key or by an unambiguous exact title."""
     needle = target.casefold()
     match = next((item for item in snapshot["items"] if item["key"].casefold() == needle), None)
     if match:
@@ -43,9 +66,9 @@ def _item(snapshot, target):
 
 def _create(snapshot, args):
     if len(args) not in (2, 4) or args[0].lower() not in KINDS or (len(args) == 4 and args[2].lower() != "under"):
-        raise ValueError('Use create project "Name" or create task "Name" under FP-1.')
+        raise CommandSyntaxError('Use create project "Name" or create task "Name" under FP-1.')
     kind, title = args[0].lower(), args[1]
-    parent = _item(snapshot, args[3])["id"] if len(args) == 4 else None
+    parent = resolve_item(snapshot, args[3])["id"] if len(args) == 4 else None
     return Command(action={"type": "createItem", "item": {"title": title, "kind": kind, "parentId": parent}})
 
 
@@ -64,18 +87,18 @@ def parse_command(text, snapshot):
     verb = verb.lower()
     if verb == "help" and not args:
         return Command(output=COMMAND_HELP)
-    if verb == "list" and [word.lower() for word in args] in (["projects"], ["items"]):
+    if verb == "list" and len(args) == 1 and args[0].lower() in ("projects", "items", "tasks"):
         rows = snapshot["items"]
-        if args[0].lower() == "projects":
-            rows = [item for item in rows if item["kind"] == "project"]
+        if args[0].lower() != "items":
+            rows = [item for item in rows if item["kind"] == args[0].lower()[:-1]]
         return Command(output="\n".join(f"{item['key']}  {item['title']}" for item in rows[:100]) or "No matches.")
     if verb == "create":
         return _create(snapshot, args)
     if verb in ("open", "delete") and len(args) == 1:
-        identifier = _item(snapshot, args[0])["id"]
+        identifier = resolve_item(snapshot, args[0])["id"]
         return Command(open_id=identifier) if verb == "open" else Command(delete_id=identifier)
     if verb in ("rename", "status") and len(args) == 2:
-        identifier = _item(snapshot, args[0])["id"]
+        identifier = resolve_item(snapshot, args[0])["id"]
         patch = {"title": args[1]}
         if verb == "status":
             status = next((row for row in snapshot["statuses"]
@@ -86,7 +109,7 @@ def parse_command(text, snapshot):
         return Command(action={"type": "updateItem", "id": identifier, "patch": patch})
     if verb == "move" and ((len(args) == 3 and args[1].lower() == "under")
                            or (len(args) == 2 and args[1].lower() == "root")):
-        identifier = _item(snapshot, args[0])["id"]
-        parent = _item(snapshot, args[2])["id"] if len(args) == 3 else None
+        identifier = resolve_item(snapshot, args[0])["id"]
+        parent = resolve_item(snapshot, args[2])["id"] if len(args) == 3 else None
         return Command(action={"type": "moveItem", "id": identifier, "parentId": parent})
-    raise ValueError("Unknown command or arguments. Type help for supported commands.")
+    raise CommandSyntaxError("Unknown command or arguments. Type help for supported commands.")

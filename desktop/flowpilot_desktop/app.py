@@ -25,7 +25,7 @@ from .editor.confirmation import confirmed_delete
 from .editor.model import CHILD_KINDS
 from .mailing_list import MailingList, MailingListDialog
 from .menus import WorkspaceMenuBar
-from .offline.commands import parse_command
+from .offline.commands import Command, parse_command
 from .offline.widget import OfflineTools
 from .operation_progress import OperationProgress
 from .profile_controls import AvatarButton, profile_gear
@@ -74,6 +74,7 @@ class WorkspaceWindow(QMainWindow):
         self._superuser = superuser
         self._session_invalid = False
         self.project_sync = None
+        self._help_window = None
         self._close_progress = None
         self.notifications = notifications
         self.attachments = getattr(repository, "attachments", None) if self._can_open_files else None
@@ -215,7 +216,7 @@ class WorkspaceWindow(QMainWindow):
 
         page = QWidget()
         page.setObjectName("workPage")
-        page_layout = QVBoxLayout(page)
+        self.page_layout = page_layout = QVBoxLayout(page)
         page_layout.setContentsMargins(24, 19, 24, 15)
         page_layout.setSpacing(13)
         main_layout.addWidget(page, 1)
@@ -284,8 +285,10 @@ class WorkspaceWindow(QMainWindow):
         page_layout.addWidget(self.work_surface, 1)
         self.tools = OfflineTools(
             self._run_command, lambda: (self.snapshot, self.project_id),
+            access_error=self._command_access_error,
             model=os.environ.get("FLOWPILOT_OLLAMA_MODEL", "").strip(),
         )
+        self.tools.expansion_changed.connect(self._size_project_header)
         main_layout.addWidget(self.tools)
 
     def _document_settings(self):
@@ -506,18 +509,24 @@ class WorkspaceWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "views") and self.views.currentWidget() in self.views.project_views:
+        if hasattr(self, "tools"):
             self._size_project_header()
 
     def _size_project_header(self):
-        """! Reserve space for project notes and documents on short laptop displays."""
-        project_tab = self.project_id is not None and self.views.currentWidget() in self.views.project_views
-        compact = project_tab and self.height() < 720
+        """! Keep work rows visible beside notes or an expanded console on short displays."""
+        view = self.views.currentWidget()
+        project_tab = self.project_id is not None and view in self.views.project_views
+        tools_open = not self.tools.pages.isHidden()
+        compact = (project_tab or tools_open) and self.height() < 720
+        tight = tools_open and compact
+        self.page_layout.setContentsMargins(24, 6 if tight else 19, 24, 5 if tight else 15)
+        self.page_layout.setSpacing(6 if tight else 13)
         self.compact_heading.setVisible(compact)
         self.heading.setVisible(not compact)
         self.subtitle.setVisible(not compact and bool(self.subtitle.text()))
-        if project_tab:
-            self.summary.setVisible(not compact and self.views.currentWidget() in self.views.note_views)
+        first_project = not self.snapshot["items"] and view is self.views.list_view
+        self.summary.setVisible(not (compact or self._projects_open or first_project)
+                                and view not in (self.views.activity_view, self.views.documents_view))
 
     def _refresh_work_views(self, project, activity_view):
         snapshot = self.snapshot
@@ -527,8 +536,6 @@ class WorkspaceWindow(QMainWindow):
         self.filters.show_counts(len(visible), len(items))
         first_project = not snapshot["items"] and self.views.currentWidget() is self.views.list_view
         self.summary.refresh(items, snapshot["statuses"])
-        if self.views.currentWidget() not in self.views.project_views:
-            self.summary.setVisible(not activity_view and not first_project)
         self.filters.setVisible(not activity_view and not first_project and
                                 self.views.currentWidget() not in (self.views.pert_view, *self.views.project_views))
         if self.new_item.property("primary") != (not first_project):
@@ -645,6 +652,7 @@ class WorkspaceWindow(QMainWindow):
         if self._session_invalid:
             return True
         self._session_invalid = True
+        self.tools.console.discard()
         self._connection_problem = "Sign in again"
         self._sync_timer.stop()
         self._choices_timer.stop()
@@ -697,6 +705,7 @@ class WorkspaceWindow(QMainWindow):
 
     def closeEvent(self, event):
         """Keep the event loop available for progress until the final comparison finishes."""
+        self.tools.console.discard()
         self._sync_timer.stop()
         self._choices_timer.stop()
         if self.project_sync is not None and self.project_sync.begin_close():
@@ -710,6 +719,8 @@ class WorkspaceWindow(QMainWindow):
                 )
                 self._close_progress.set_stage(self.project_sync.status.text())
             return
+        if self._help_window is not None:
+            self._help_window.close()
         super().closeEvent(event)
 
     def _finish_close(self, warning):
@@ -824,35 +835,16 @@ class WorkspaceWindow(QMainWindow):
         dialog.exec()
 
     def _show_help(self):
-        self._show_message(
-            "FlowPilot quick start",
-            "Select + next to Workspaces to create one. Choose Use a separate workspace password "
-            "for an independent login. Click a listed workspace to switch instantly.\n\n"
-            "Select the gear at the bottom left or your picture at the top right to edit your profile. "
-            "Changing your password affects only the open workspace. Administrators can also use "
-            "Workspace settings → General → Change password.\n\n"
-            "Choose Switch workspace and enter your username and password. The sidebar shows the workspaces "
-            "available to that sign-in. For a network host, choose Join via LAN.\n\n"
-            "To sign in from another PC, select Edit → Project sync → Allow sign-in from other PCs and "
-            "Save and sync. On a new PC choose Open synced workspace at sign-in.\n\n"
-            "Use File → Export workspace to copy the active workspace and File → Import workspace to open a separate copy.\n\n"
-            "Choose Projects in the sidebar. Use the arrow to show children and + to add one. "
-            "Double-click a project to open its work. Use Create project to start a new project.\n\n"
-            "Double-click a work item to open its details. Choose Add child Item to add work under it.\n\n"
-            "Open a project and use Gantt to view its dates or PERT to view its prerequisites. "
-            "Set dates and scheduling details from the item editor. Press Ctrl+K to search.\n\n"
-            "Save project updates in Progress Info and open tasks in Pending Teask. "
-            "Export a PDF or use Send to choose an address "
-            "from Edit → Mailing List. Choose GitHub to fetch and add selected comments.\n\n"
-            "In Documents, use Upload to link files or Track folder to add links when files appear. "
-            "FlowPilot checks that folder while the project is open and when you reopen it. "
-            "Read or higher is required to see linked paths and open files.\n\n"
-            "Open the Command console or Ask Prabha at the bottom.\n\n"
-            "Use Workspace settings → Collaboration to add accounts or share on LAN. "
-            "The library superuser can create groups in Edit → Superuser → Groups. "
-            "In Workspaces → Group access, choose View, Read or Write for each group.\n\n"
-            "Choose Support to send a question or report a problem with an optional screenshot.",
-        )
+        """! Keep one non-blocking guide beside the workspace so readers can follow along."""
+        if self._help_window is None:
+            from .desktop_help import create_help_window
+            self._help_window = create_help_window(self, self.workspace_menu.help_menu.actions())
+        if self._help_window.isMinimized():
+            self._help_window.showNormal()
+        else:
+            self._help_window.show()
+        self._help_window.raise_()
+        self._help_window.activateWindow()
 
     def open_mailing_list(self):
         """! Edit the signed-in user's recipients independently of workspace content."""
@@ -1204,27 +1196,40 @@ class WorkspaceWindow(QMainWindow):
         if hasattr(self.repository, "authorize_mail_settings"):
             self.repository.authorize_mail_settings()
 
-    def _run_command(self, text):
+    def _command_access_error(self, command):
+        """! Apply the same workspace permissions before preview and again before execution."""
         if self._session_invalid:
             return "Sign in again to use the workspace console."
+        if command.changes_workspace and not self._can_edit:
+            if self._role == "view":
+                return "View only access allows browsing workspace data on screen."
+            return "Viewer access allows reading workspace data."
+        return ""
+
+    def _run_command(self, text):
+        """! Run a local command through normal authorization, confirmation and persistence."""
         try:
-            result = parse_command(text, self.snapshot)
+            result = text if isinstance(text, Command) else parse_command(text, self.snapshot)
+            if reason := self._command_access_error(result):
+                return reason
+            if result.project_id:
+                self.open_project(result.project_id)
+                return "Opened project."
             if result.open_id:
                 self.open_item(result.open_id)
                 return "Opened item details."
-            if result.action is None and result.delete_id is None:
+            if not result.changes_workspace:
                 return result.output
-            if not self._can_edit:
-                if self._role == "view":
-                    return "View only access allows browsing workspace data on screen."
-                return "Viewer access allows reading workspace data."
             revision = self.snapshot["revision"]
             action = result.action
             if result.delete_id is not None:
                 action = confirmed_delete(self, self.snapshot, result.delete_id)
                 if action is None:
                     return "Deletion canceled."
-            self.dispatch(action, revision)
+            saved = self.dispatch(action, revision)
+            if action["type"] == "createItem":
+                item = saved["items"][-1]
+                return f"Created {item['key']} · {item['title']}."
             return "Workspace saved."
         except (ValueError, WorkspaceError) as error:
             return str(error)

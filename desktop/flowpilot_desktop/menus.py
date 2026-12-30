@@ -70,8 +70,9 @@ class WorkspaceMenuBar(QMenuBar):
         if "console" in commands:
             self._add_action(view_menu, "Command console", commands["console"], "Ctrl+J")
 
-        self.help_menu = help_menu = self._add_menu("&Help")
-        self._add_action(help_menu, "Quick start", commands["help"], "F1")
+        self._add_action(self, "&Help", commands["help"], "F1")
+        # The Help window presents these actions alongside the updater's command.
+        self.help_menu = help_menu = QMenu("Help", self)
         self._workspace_info = self._add_action(help_menu, "Workspace information", commands["workspace_info"])
         self._add_action(help_menu, "About FlowPilot", commands["about"])
 

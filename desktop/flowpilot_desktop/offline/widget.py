@@ -1,10 +1,14 @@
 """! Bottom bar for the command console and Ask Prabha."""
 
+from PySide6.QtCore import Signal, Slot
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QStackedWidget, QVBoxLayout, QWidget
 
 from ..background import BackgroundJob
 from ..controls import button
 from .assistant import answer_question, ask_local_model
+from .commands import CommandSyntaxError, parse_command
+from .intents import interpret, resolve_intent
+from .qwen_runtime import QwenRuntime
 
 
 class _InputPanel(QWidget):
@@ -39,18 +43,154 @@ class _InputPanel(QWidget):
         return text
 
 
+class CommandConsole(_InputPanel):
+    """! Run exact commands immediately and review local model changes before executing.
+
+    @param execute Host callback accepting a resolved Command.
+    @param context Callable supplying the workspace snapshot and open project.
+    @param access_error Host permission check returning an explanation or an empty string.
+    @param runtime Local inference adapter with available() and complete().
+    """
+
+    def __init__(self, execute, context, access_error, runtime):
+        super().__init__("Enter a command or type help", "Run", self._run)
+        self.execute = execute
+        self.context = context
+        self.access_error = access_error
+        self.runtime = runtime
+        self.job = BackgroundJob(self)
+        self.job.finished.connect(self._translated)
+        self._request = None
+        self._pending = None
+        self.mode = QComboBox()
+        self.mode.setAccessibleName("Command interpreter")
+        self.mode.addItem("Auto · Qwen", "auto")
+        self.mode.addItem("Local Qwen", "qwen")
+        self.mode.addItem("Exact commands", "exact")
+        self.mode.setToolTip("Auto runs exact commands first. Local Qwen interprets plain language on this PC.")
+        self.row.insertWidget(1, self.mode)
+        self.apply = button("Apply", primary=True)
+        self.apply.clicked.connect(self._apply)
+        self.cancel = button("Cancel")
+        self.cancel.clicked.connect(self.discard)
+        self.row.addWidget(self.cancel)
+        self.row.addWidget(self.apply)
+        self.mode.currentIndexChanged.connect(self._hint)
+        self.mode.setCurrentIndex(0 if runtime.available() else 2)
+        self._hint()
+        self._controls()
+
+    def _hint(self):
+        self.entry.setPlaceholderText('Try “Create a project called River Bridge” or type help'
+                                      if self.mode.currentData() != "exact" else 'Type a workspace command or help')
+
+    def _controls(self):
+        busy = self._request is not None
+        self.entry.setReadOnly(busy)
+        self.mode.setEnabled(not busy)
+        self.send.setVisible(self._pending is None)
+        self.send.setEnabled(not busy)
+        self.send.setText("Reading…" if busy else "Run")
+        self.apply.setVisible(self._pending is not None)
+        self.cancel.setVisible(busy)
+
+    def _run(self):
+        if self._request is not None:
+            return
+        text = self.take_input("›")
+        if not text:
+            return
+        snapshot, project = self.context()
+        mode = self.mode.currentData()
+        if mode != "qwen" or text.lower() == "help":
+            try:
+                command = parse_command(text, snapshot)
+            except CommandSyntaxError as error:
+                if mode == "exact":
+                    self.output.appendPlainText(str(error))
+                    return
+            except ValueError as error:
+                self.output.appendPlainText(str(error))
+                return
+            else:
+                self.output.appendPlainText(self.execute(command) + "\n")
+                return
+        if self.job.running:
+            self.output.appendPlainText("The previous inference is finishing. Retry in a moment.")
+            self.entry.setText(text)
+            return
+        self._request = (text, snapshot["revision"], project)
+        self._controls()
+        self.entry.setText(text)
+        self.job.start(interpret, self.runtime, text)
+
+    def _check_context(self):
+        snapshot, project = self.context()
+        if (snapshot["revision"], project) != self._request[1:]:
+            raise ValueError("The workspace or project changed. Review it and run the request again.")
+        return snapshot, project
+
+    @Slot(object, object)
+    def _translated(self, data, error):
+        if self._request is None:
+            return
+        try:
+            if error:
+                raise error if isinstance(error, ValueError) else ValueError("Local Qwen could not read the request.")
+            snapshot, project = self._check_context()
+            result = resolve_intent(data, self._request[0], snapshot, project)
+            if reason := self.access_error(result):
+                raise ValueError(reason)
+        except ValueError as failure:
+            self._finish(str(failure), retry=True)
+            return
+        if not result.changes_workspace:
+            self._finish(self.execute(result))
+            return
+        self._pending = result
+        self.output.appendPlainText(f"Local Qwen · Review before applying\n{result.output}")
+        self._controls()
+
+    def _apply(self):
+        if self._pending is None:
+            return
+        try:
+            self._check_context()
+        except ValueError as error:
+            self._finish(str(error), retry=True)
+            return
+        command, self._pending = self._pending, None
+        self._finish(self.execute(command))
+
+    def _finish(self, message, *, retry=False):
+        self._request = self._pending = None
+        self._controls()
+        if not retry:
+            self.entry.clear()
+        self.output.appendPlainText(message + "\n")
+        self.entry.setFocus()
+
+    def discard(self):
+        """! Invalidate a pending change or any late response when the console closes."""
+        if self._request is not None:
+            self._finish("Canceled. No changes made.", retry=True)
+
+
 class OfflineTools(QFrame):
     """! Present two tools using injected command and workspace context callbacks.
 
-    @param command Callback returning text for a typed workspace command.
+    @param command Callback returning text for a resolved workspace command.
     @param context Callback returning the visible snapshot and selected project ID.
+    @param access_error Permission check before acting on a model response.
+    @param runtime Optional local Qwen inference adapter for the command console.
     @param model Optional initial model name for the local Ollama answer mode.
     """
 
-    def __init__(self, command, context, *, model="", parent=None):
+    expansion_changed = Signal()
+
+    def __init__(self, command, context, *, access_error, runtime=None, model="", parent=None):
         super().__init__(parent)
         self.setObjectName("offlineTools")
-        self.command = command
         self.context = context
         self.job = BackgroundJob(self)
         self.job.finished.connect(self._model_response)
@@ -58,7 +198,7 @@ class OfflineTools(QFrame):
         layout.setContentsMargins(24, 5, 24, 5)
         layout.setSpacing(2)
         self.pages = QStackedWidget()
-        self.console = _InputPanel('Type a workspace command, or type help', "Run", self._run)
+        self.console = CommandConsole(command, context, access_error, runtime or QwenRuntime.configured())
         self.prabha = _InputPanel("Ask about projects, deadlines, or issues", "Ask", self._ask)
         self.mode = QComboBox()
         self.mode.setAccessibleName("Ask Prabha answer mode")
@@ -97,17 +237,15 @@ class OfflineTools(QFrame):
     def toggle(self, page):
         """! Open the given tool or collapse it when it is already open."""
         opened = self.pages.isHidden() or self.pages.currentIndex() != page
+        if not opened or page != 0:
+            self.console.discard()
         self.pages.setCurrentIndex(page)
         self.pages.setVisible(opened)
+        self.expansion_changed.emit()
         for index, control in enumerate(self.toggles):
             control.setChecked(opened and index == page)
         if opened:
             self.pages.currentWidget().entry.setFocus()
-
-    def _run(self):
-        command = self.console.take_input("›")
-        if command:
-            self.console.output.appendPlainText(self.command(command) + "\n")
 
     def _ask(self):
         if self.job.running:

@@ -8,6 +8,12 @@ On 64-bit Windows, open **FlowPilot-Setup.msi** to install FlowPilot for your Wi
 
 On a new computer, create the first local administrator at sign-in. The packaged app stores workspaces under `%LOCALAPPDATA%\FlowPilot\data` so upgrades and uninstall leave your work in place. Use **File → Import workspace…** to bring over an existing workspace. When using a different local library, a shortcut can start `FlowPilot.exe --library "D:\Example\desktop-workspace.json"` and restore its last active selection. The home file must already exist.
 
+### Open the illustrated guide
+
+Click **Help** on the desktop menu bar or press **F1**. You can keep the window open while you work. **Getting started** walks through choosing a workspace, creating a project, adding a task, changing its status on the Board and saving a progress update. Use **Back**, **Next** or any numbered step. The illustrated examples use sample data.
+
+Expand a question under **FAQ** or a guide under **Help topics**. Press **Ctrl+F** in the Help window to search all three sections. Click a matching walkthrough step to see its illustration. Clear the search to return to the previous tab. **Workspace information**, **About FlowPilot** and the update command are at the bottom of the window.
+
 ### Windows app updates
 
 For a managed laptop with approved Git and Python, use the [source launcher with pull-only updates](#automatic-updates-for-the-python-desktop-app). The MSI and Start menu copy follow the separate packaged update process below.
@@ -208,6 +214,30 @@ Update all desktop installations that open this library before using groups. Gro
 - Delete an item or project from its details. The warning shows the number of descendants affected, and you must enter the item key before FlowPilot commits the deletion.
 - Open **Command console** at the bottom or press `Ctrl+J`. Enter `help` for offline commands such as `create project "Panel upgrade"`, `rename FP-1 "Panel upgrade phase 2"`, and `delete FP-1`. Deletes use the same two confirmations.
 - Open **Ask Prabha** at the bottom to ask about overdue work, open issues, upcoming dates, or a specific item key. Workspace answers run immediately offline. To generate model responses, select **Local Ollama** and enter the exact name of an installed offline model. Set `FLOWPILOT_OLLAMA_MODEL` to prefill the name. FlowPilot connects to `127.0.0.1:11434`. [Ollama chat API](https://docs.ollama.com/api/chat)
+
+### Give the desktop command console a request in plain language
+
+Press **Ctrl+J** or click **Command console**. When a local Qwen installation is available, **Auto · Qwen** tries exact commands first. For a plain-language request, press Enter, review the proposed workspace change and choose **Apply** or **Cancel**. **Local Qwen** sends even exact requests through this preview. **Exact commands** runs the original command language without loading a model. Type `help` in any mode for examples.
+
+| What you want | Example request |
+| --- | --- |
+| Create a project | Please create a project called River Bridge |
+| Open a project | Please open the project River Bridge |
+| Add a task | Add a task called Review drawings under River Bridge |
+| Check the task list | Show all tasks under FP-1 |
+| Set a due date | Make FP-2 due tomorrow |
+| Change the status | Mark FP-2 as done |
+| Record progress | Add a progress update to FP-1: Drawings approved |
+
+Use the keys returned by your own workspace. Ask for one operation at a time. Qwen can also propose epics, subtasks, moves, renames, priorities, assignments, comments, pending notes and deletions. Give exact item titles or keys and use existing assignee and status names. A new task without a named parent defaults to the open project. A new project defaults to the workspace root. For dates, use today, tomorrow or YYYY-MM-DD.
+
+The model can misinterpret a request. Check the preview, especially the parent and destination. A change of project or workspace revision invalidates the proposal. Closing the console discards a pending change. List and open requests need no approval. Deletions retain the warning and typed key check. The console obeys workspace permissions and has no general shell command facility. **Ask Prabha** remains a separate read-only tool.
+
+#### Use an existing local Qwen installation
+
+The command interpreter runs a local CPU copy of llama.cpp with a ChatML Qwen instruct model on demand. The default installation root is `%LOCALAPPDATA%\FlowPilot\qwen`. It expects `llama\llama-completion.exe` with its supporting libraries and `models\qwen2.5-1.5b-instruct-q4_k_m.gguf`. To share a trusted installation, put its absolute root path alone in `%LOCALAPPDATA%\FlowPilot\qwen\runtime.txt` or set `FLOWPILOT_QWEN_HOME`. For different filenames set `FLOWPILOT_QWEN_RUNNER` and `FLOWPILOT_QWEN_MODEL` to the absolute local files. Restart FlowPilot after changing the configuration.
+
+The runtime and model stay outside Git and the Windows installer. The command interpreter receives the submitted text with fixed instructions and a JSON schema. FlowPilot resolves names and checks permissions itself. It uses a temporary prompt file and removes it after inference. A canceled request can finish in the background, but its answer is ignored. Each run times out after 45 seconds. No model download, network service or Ollama setup is required when the local files are available.
 
 ### Manage project documents
 
