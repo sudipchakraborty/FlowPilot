@@ -512,3 +512,10 @@ The desktop app uses Qt Widgets through PySide6. Its Python core owns workspace 
 - JSON files are encoded in one piece before the atomic write. The saved format is unchanged.
 - With 1,020 items and 3,000 activity entries, the median save fell from about 256 to 125 ms and a List refresh from about 100 to 17 ms. An idle check of a 1 MB workspace fell from about 21 to 0.05 ms.
 - Removed the unused password-only mode of the profile dialog with its test, and two unused imports. Added tests for the unchanged-file check and for tabs catching up.
+
+## 2026-12-31 - Logins on another PC and public installer releases
+
+- Logins are saved only on the PC where they were created unless **Allow sign-in from other PCs** is on. A failed sign-in now says so and points to **Open synced workspace…**. The sync status does the same. Neither message reveals whether a username exists. Help and README explain the steps.
+- The published 0.1.5 package predates sign-in from other PCs. Increased the version to 0.2.0 and built the EXE and MSI.
+- Added `desktop/windows/publish_release.py` for the public `flowpilot-desktop-releases` repository. It checks the version, notes, source commit and build time, verifies a hidden draft, then publishes and confirms the emailed download link. The registration page, email service and release notes live in that repository.
+- Verified all 820 desktop tests (1 skipped) and 4 Node tests of the email service. Checked the MSI version and the offline update signature. No release was published at this point and no real login was tested.

@@ -240,6 +240,8 @@ class SyncController(QObject):
             label = {"uploaded": "Uploaded", "downloaded": "Downloaded"}.get(result.action, "Synced")
             detail = ("Project, attachments and sign-ins are in sync." if self.config.share_signins
                       else "Project and attachments are in sync.")
+            if not self.config.share_signins and not self.replica:
+                detail += " Usernames and passwords stay on this PC until you allow sign-in from other PCs."
             self._report(f"{label} · {datetime.now():%H:%M}", detail + " Click for settings.")
         if final:
             self.shutdown()

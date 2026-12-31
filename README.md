@@ -8,6 +8,8 @@ On 64-bit Windows, open **FlowPilot-Setup.msi** to install FlowPilot for your Wi
 
 On a new computer, create the first local administrator at sign-in. The packaged app stores workspaces under `%LOCALAPPDATA%\FlowPilot\data` so upgrades and uninstall leave your work in place. Use **File → Import workspace…** to bring over an existing workspace. When using a different local library, a shortcut can start `FlowPilot.exe --library "D:\Example\desktop-workspace.json"` and restore its last active selection. The home file must already exist.
 
+To install FlowPilot on a new PC, [register for the download link](https://sudipchakraborty.github.io/flowpilot-desktop-releases/). The emailed link always downloads the latest MSI.
+
 ### Open the illustrated guide
 
 Click **Help** on the desktop menu bar or press **F1**. You can keep the window open while you work. **Getting started** walks through choosing a workspace, creating a project, adding a task, changing its status on the Board and saving a progress update. Use **Back**, **Next** or any numbered step. The illustrated examples use sample data.
@@ -29,6 +31,8 @@ The update feed is the public `desktop-updates` branch. Ordinary source commits 
 3. To use the same login on other PCs, check **Allow sign-in from other PCs** on the computer that manages the workspace accounts. Select **Save and sync** and wait for the status bar to confirm the sync. This also upgrades an existing project without changing its contents. Older project packages alone cannot verify a password.
 4. On another PC with access to that private repository, enter the same username and password under **This computer** or **Switch workspace**. If no local account matches, FlowPilot searches configured repositories. After checking the password locally, it downloads the project and attachments and opens a separate copy. No account or workspace setup is needed.
 5. On a new PC, select **Open synced workspace…** on the first screen and enter the private repository and your FlowPilot login. You can also use this option to bypass a matching local login. Enter the exact workspace key if multiple projects share a login or the repository has more than 32 projects. A GitHub token entered here is stored in Windows Credential Manager after successful sign-in, separately from **Remember sign-in**.
+
+Usernames and passwords are saved on the PC where they were created. Project sync alone does not copy them. If a login fails on another PC, install version 0.2.0 or later on both PCs, complete step 3 on the original PC, then use **Open synced workspace…** on the other one.
 
 Sharing is optional. To keep accounts independent, leave it off and configure the same repository and key on an empty local workspace on each PC. Mail settings, recovery addresses, profile pictures, display preferences and saved passwords stay on their own computers. LAN clients still use their host.
 
@@ -96,6 +100,23 @@ To publish an app update, increase the version in `package.json` and the lockfil
 .\desktop\.venv\Scripts\python.exe desktop\windows\publish_update.py --exe desktop\dist\FlowPilot.exe
 .\desktop\.venv\Scripts\python.exe desktop\windows\publish_update.py --exe desktop\dist\FlowPilot.exe --publish
 ```
+
+#### Publish an installer for new users
+
+The MSI, release notes, registration page and email service live in the public `sudipchakraborty/flowpilot-desktop-releases` repository. Clone it next to this folder. Its `registration/SETUP.md` covers the one-time email setup.
+
+1. Increase the version as described above and add a matching section to that repository's `CHANGELOG.md`. Commit and push both repositories.
+2. Run `.\Build-Desktop.ps1`.
+3. Run the publisher. Without `--publish` it only checks the version, release notes, source commit and build time.
+
+```powershell
+.\desktop\.venv\Scripts\python.exe desktop\windows\publish_release.py
+.\desktop\.venv\Scripts\python.exe desktop\windows\publish_release.py --publish
+```
+
+The publisher uses the GitHub sign-in saved by Git. It uploads a hidden draft with the MSI and its checksum, verifies the stored files, publishes the release and downloads the MSI from the emailed address to confirm it. Run `publish_update.py` as well so that installed copies offer the update.
+
+The repository is public, so its releases page can also be opened without registering.
 
 ### Keep the source shortcuts on two Windows PCs up to date
 

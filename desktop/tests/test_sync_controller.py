@@ -68,6 +68,7 @@ class ProjectSyncUiTests(unittest.TestCase):
         self.assertEqual(c.timer.interval(), 10000)
         self.finish(c)
         self.assertIn("Uploaded", c.status.text())
+        self.assertIn("passwords stay on this PC", c.status.toolTip())
         c.timer.timeout.emit()
         self.finish(c)
         self.assertIn("Synced", c.status.text())

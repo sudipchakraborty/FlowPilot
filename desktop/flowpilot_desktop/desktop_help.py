@@ -103,6 +103,9 @@ _FAQ = (
      "Click your profile picture or the gear in the lower left and choose **Change password**. "
      "Only the current workspace changes. For a new workspace with an independent login, select "
      "**Use a separate workspace password** when creating it."),
+    ("Why doesn’t my username or password work on another PC?",
+     "Logins are saved on the PC where they were created. To use one on another PC, first update FlowPilot on both. "
+     "Then follow **Can I open a synced workspace on another PC?** below."),
     ("Can I open a synced workspace on another PC?",
      "On the original PC, an administrator opens **Edit → Project sync**, selects **Allow sign-in from other PCs** "
      "and chooses **Save and sync**. Use a trusted private repository. On the other PC, select "

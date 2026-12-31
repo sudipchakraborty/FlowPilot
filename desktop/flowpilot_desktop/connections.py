@@ -377,7 +377,16 @@ class SignInDialog(QDialog):
                 self.session = self.local_session(account)
         except (OSError, ValueError, WorkspaceError) as error:
             if isinstance(error, WorkspaceError) and error.code == "authentication_required":
-                self.local_feedback.setText("Incorrect username or password.")
+                message = "Incorrect username or password."
+                if self._authenticate_synced is not None:
+                    # Same wording for unknown users and wrong passwords, so it reveals no account names.
+                    message += (
+                        " Check the repository and workspace key. On the original PC, Allow sign-in from "
+                        "other PCs must be on in Edit → Project sync." if self._synced_mode() else
+                        " Logins are saved on the PC where they were created. For a login from another PC, "
+                        "select Open synced workspace… above."
+                    )
+                self.local_feedback.setText(message)
             else:
                 self.local_feedback.setText(str(error))
             if self.setup and not self._synced_mode() and self.accounts.has_accounts():

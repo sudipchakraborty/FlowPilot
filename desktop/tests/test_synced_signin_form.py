@@ -81,6 +81,7 @@ class SyncedSignInFormTests(unittest.TestCase):
         self.connect.side_effect = credentials_required()
         dialog.local_open.click()
         self.assertIn("password", dialog.local_feedback.text())
+        self.assertIn("Allow sign-in from other PCs", dialog.local_feedback.text())
         self.assertIsNone(dialog.session)
         self.assertFalse(self.vault.records)
         self.connect.side_effect = None
@@ -88,6 +89,22 @@ class SyncedSignInFormTests(unittest.TestCase):
         self.connect.assert_called_with("member", "test credentials", "", "", "")
         self.assertIs(dialog.session, self.session)
         local.assert_not_called()
+
+    def test_failed_local_login_points_to_a_workspace_from_another_pc(self):
+        self.store.bootstrap("member", "local password")
+        dialog = self.dialog()
+        messages = []
+        for username in ("member", "unknown"):
+            dialog.local_user.setText(username)
+            dialog.local_password.setText("wrong password")
+            dialog.local_open.click()
+            messages.append(dialog.local_feedback.text())
+        self.assertIn("Open synced workspace", messages[0])
+        self.assertEqual(*messages)
+        self.assertIsNone(dialog.session)
+        self.app.processEvents()
+        feedback = dialog.local_feedback
+        self.assertGreaterEqual(feedback.height(), feedback.heightForWidth(feedback.width()))
 
     def test_saved_local_credentials_do_not_follow_a_new_repository(self):
         self.store.bootstrap("member", "local password")
