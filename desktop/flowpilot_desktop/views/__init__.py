@@ -122,7 +122,9 @@ class WorkspaceViews(QTabWidget):
                 view.load(project)
 
     def refresh(self, snapshot, items=None, activity=None, *, project=None, pert_items=None):
-        """! Refresh workspace views with the new snapshot and scoped results.
+        """! Refresh the visible view with the new snapshot and scoped results.
+
+        Hidden views stay as they are. The host refreshes again whenever the tab changes.
 
         @param snapshot The workspace read model containing work, workflow, and assignees.
         @param items Work items visible after project and filter selection, or None for all work.
@@ -137,10 +139,15 @@ class WorkspaceViews(QTabWidget):
         by_id = {item["id"]: item for item in all_items}
         status_by_id = {status["id"]: status for status in statuses}
         member_by_id = {member["id"]: member for member in snapshot.get("members", [])}
-        list_items = items if project is None else [project, *items]
-        self.list_view.refresh(list_items, by_id, status_by_id, member_by_id)
-        self.board_view.refresh(items, by_id, statuses, member_by_id)
-        self.timeline_view.refresh(items, by_id, status_by_id)
-        self.activity_view.refresh(activity, by_id)
-        if self.currentWidget() is self.pert_view:
+        view = self.currentWidget()
+        if view is self.list_view:
+            list_items = items if project is None else [project, *items]
+            self.list_view.refresh(list_items, by_id, status_by_id, member_by_id)
+        elif view is self.board_view:
+            self.board_view.refresh(items, by_id, statuses, member_by_id)
+        elif view is self.timeline_view:
+            self.timeline_view.refresh(items, by_id, status_by_id)
+        elif view is self.activity_view:
+            self.activity_view.refresh(activity, by_id)
+        elif view is self.pert_view:
             self.pert_view.refresh(items if pert_items is None else pert_items, by_id)

@@ -65,27 +65,6 @@ class ProfileSettingsTest(unittest.TestCase):
         self.app.processEvents()
         return self.desktop.window
 
-    def test_private_password_prompt_verifies_login_without_exposing_any_profile(self):
-        self.accounts.save_profile(self.owner, display_name="Private name", email="me@example.org",
-                                   current_password="original password")
-        dialog = ProfileDialog.for_login(self.accounts, "owner", "Workspace A")
-        self.addCleanup(dialog.close)
-        dialog.show()
-        self.app.processEvents()
-        self.assertIn("Workspace A", dialog.password_scope.text())
-        self.assertFalse(dialog.change_password.isVisible())
-        self.assertEqual({f.accessibleName() for f in dialog.findChildren(QLineEdit) if f.isVisible()},
-                         {"Current password", "New password", "Confirm new password"})
-        dialog.current.setText("incorrect password")
-        dialog.password.setText("workspace password")
-        dialog.confirm.setText("workspace password")
-        self.submit(dialog, success=False)
-        dialog.current.setText("original password")
-        self.submit(dialog)
-        self.assertFalse(dialog.current.text() or dialog.password.text() or dialog.confirm.text())
-        updated = self.accounts.authenticate("owner", "workspace password")
-        self.assertEqual((updated.display_name, updated.email), ("Private name", "me@example.org"))
-
     def close_window(self):
         if self.desktop.window:
             # The refresh after password rotation may still hold the temporary

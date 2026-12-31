@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from time import monotonic, sleep
+from unittest.mock import patch
 
 from flowpilot_desktop.core import (
     JsonWorkspaceRepository,
@@ -158,6 +159,23 @@ class JsonWorkspaceRepositoryTest(unittest.TestCase):
             self.repo.transact(0, lambda _: self.fail("Stale transform ran"))
         self.assertEqual(stale.exception.code, "revision_conflict")
         self.assertEqual(stale.exception.current_revision, 1)
+
+    def test_polling_skips_an_unchanged_file_and_sees_other_writers(self):
+        self.repo.read()  # Creates the file from the seed.
+        self.repo.read()
+        with patch("flowpilot_desktop.core.repository._read_json", side_effect=AssertionError("decoded")):
+            self.assertIsNone(self.repo.read_if_changed(0))
+        other = JsonWorkspaceRepository(self.data, None)
+        saved = other.transact(0, lambda current: perform(current, "updateWorkspace", name="Elsewhere"))
+        self.assertEqual(self.repo.read_if_changed(0), saved)
+        self.assertIsNone(self.repo.read_if_changed(1))
+        self.assertEqual(self.repo.read_if_changed(0), saved)
+        self.data.write_text("{damaged", encoding="utf-8")
+        with self.assertRaises(WorkspaceError):
+            self.repo.read_if_changed(1)
+        self.data.unlink()
+        with self.assertRaises(WorkspaceError):
+            other.read_if_changed(1)
 
     def test_assignee_details_persist_in_saved_workspace_and_portable_export(self):
         self.repo.read()

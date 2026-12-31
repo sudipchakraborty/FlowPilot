@@ -48,6 +48,8 @@ def write_json_atomically(path: Path, document: object) -> None:
     @param document Any JSON-serializable object.
     @throws OSError The document cannot be written to the destination.
     """
+    # Encoding in one piece is several times faster than streaming thousands of small chunks.
+    text = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -55,8 +57,7 @@ def write_json_atomically(path: Path, document: object) -> None:
             prefix=f".{path.name}.", suffix=".tmp", dir=path.parent, delete=False,
         ) as stream:
             temporary = Path(stream.name)
-            json.dump(document, stream, ensure_ascii=False, allow_nan=False, indent=2)
-            stream.write("\n")
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
         _replace_file(temporary, path)

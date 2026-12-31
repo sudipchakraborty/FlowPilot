@@ -598,11 +598,7 @@ class WorkspaceWindow(QMainWindow):
             self.statusBar().showMessage("Workspace reloaded", 2500)
 
     def _poll_workspace(self):
-        read_if_changed = getattr(self.repository, "read_if_changed", None)
-        if read_if_changed is not None:
-            self._sync_job.start(read_if_changed, self.snapshot["revision"])
-        else:
-            self._sync_job.start(self.repository.read)
+        self._sync_job.start(self.repository.read_if_changed, self.snapshot["revision"])
 
     def watch_workspace_choices(self, initial, read_choices, activate):
         """! Refresh the sidebar when a grant changes without a project revision.

@@ -427,8 +427,7 @@ class LanWorkspaceHost:
             )
             return _public(account, include_email=True, include_profile=True)
         if route == "/workspace":
-            snapshot = workspace.read()
-            return None if snapshot["revision"] == payload.get("since") else snapshot
+            return workspace.read_if_changed(payload.get("since"))
         if route == "/actions":
             revision = payload.get("expectedRevision")
             if not is_safe_integer(revision):

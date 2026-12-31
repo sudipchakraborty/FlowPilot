@@ -60,10 +60,17 @@ class LocalWorkspace:
 
     def read(self):
         """! Load the current workspace snapshot after checking the session."""
+        return self._read(self._repository.read)
+
+    def read_if_changed(self, revision: int):
+        """! Check the session on every poll. Return None if the revision is still current."""
+        return self._read(self._repository.read_if_changed, revision)
+
+    def _read(self, load, *args):
         role = self.account.role
         authorize(role, "read")
-        snapshot = self._repository.read()
-        if role == "view":
+        snapshot = load(*args)
+        if snapshot is not None and role == "view":
             # Never send host filesystem paths to a screen-only local or LAN session.
             items = [{key: value for key, value in item.items() if key != "documentLinks"}
                      if "documentLinks" in item else item for item in snapshot["items"]]

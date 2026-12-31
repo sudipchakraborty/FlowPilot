@@ -504,3 +504,11 @@ The desktop app uses Qt Widgets through PySide6. Its Python core owns workspace 
 - Development continues in Claude Code. `CLAUDE.md` and `.claude/` stay on this PC through `.git/info/exclude`, because the startup updater on other PCs refuses files outside its approved source paths.
 - All 812 desktop tests passed (1 skipped) with 5 workers in 427 seconds and again with 8 in 387. A third run with 8 workers and smaller Git test groups ran short of memory and had timeouts in `test_code_sync_setup` and `test_source_update_restart`. Both passed when rerun with the final default of 4 workers. The full suite was not repeated at that setting.
 - All 22 Node tests passed on their own. One hit a Windows file lock while the desktop suite was running.
+
+## 2026-12-31 - Faster desktop saves and polling
+
+- A save or reload now renders only the open tab. List, Board, Gantt and Activity catch up when opened, as PERT already did.
+- The one-second workspace check compares the file's timestamp, size and identity before decoding it. It still verifies the session every time. The LAN host uses the same check.
+- JSON files are encoded in one piece before the atomic write. The saved format is unchanged.
+- With 1,020 items and 3,000 activity entries, the median save fell from about 256 to 125 ms and a List refresh from about 100 to 17 ms. An idle check of a 1 MB workspace fell from about 21 to 0.05 ms.
+- Removed the unused password-only mode of the profile dialog with its test, and two unused imports. Added tests for the unchanged-file check and for tabs catching up.

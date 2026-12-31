@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from ..collaboration.accounts import OwnerLink
-from ..group_access import AccessGroup, GroupPolicy
+from ..group_access import AccessGroup
 
 
 @dataclass(frozen=True, slots=True)

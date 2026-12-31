@@ -512,6 +512,26 @@ class WorkspaceMenuTest(unittest.TestCase):
         self.assertEqual(destination.heading.text(), "All work")
         self.assertTrue(destination.sidebar.home.isChecked())
 
+    def test_saves_render_only_the_open_tab_and_other_tabs_catch_up_when_opened(self):
+        window = self.window("lazy_tabs")
+        views = window.views
+        others = (views.board_view, views.timeline_view, views.activity_view)
+        patches = [patch.object(view, "refresh", wraps=view.refresh) for view in others]
+        renders = [item.start() for item in patches]
+        for item in patches:
+            self.addCleanup(item.stop)
+        window.dispatch({"type": "updateItem", "id": "first", "patch": {"title": "Renamed"}})
+        self.assertEqual([render.call_count for render in renders], [0, 0, 0])
+        self.assertTrue(views.list_view.tree.findItems("Renamed", Qt.MatchFlag.MatchExactly))
+        for view, render in zip(others, renders):
+            views.setCurrentWidget(view)
+            render.assert_called_once()
+        self.assertIn("Renamed", [card.item(row).text() for card in views.board_view.findChildren(QListWidget)
+                                  for row in range(card.count())])
+        self.assertTrue(views.timeline_view.tree.findItems(
+            "Renamed", Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchRecursive))
+        self.assertEqual(views.activity_view.tree.topLevelItem(0).text(1), "Renamed")
+
     def test_project_charts_keep_scope_and_restore_the_saved_timeline(self):
         window = self.window("charts")
         window.dispatch({"type": "saveStatus", "name": "Paused", "color": "#4e5a77"})

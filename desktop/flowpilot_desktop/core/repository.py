@@ -88,6 +88,7 @@ class JsonWorkspaceRepository:
         self.data_path = Path(data_path).resolve()
         self.seed_path = Path(seed_path).resolve() if seed_path is not None else None
         self._lock_path = self.data_path.with_name(f"{self.data_path.name}.lock")
+        self._last_read = None  # (file stamp, revision) of the latest validated read.
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
@@ -106,9 +107,17 @@ class JsonWorkspaceRepository:
                 code="storage_error", status=500,
             ) from error
 
+    def _stamp(self) -> tuple[int, int, int]:
+        info = self.data_path.stat()
+        return info.st_mtime_ns, info.st_size, info.st_ino
+
     def _load(self) -> Snapshot:
         try:
-            return _read_json(self.data_path)
+            # Stamp first. A replacement during the read can then only cause an extra read.
+            stamp = self._stamp()
+            snapshot = _read_json(self.data_path)
+            self._last_read = stamp, snapshot["revision"]
+            return snapshot
         except FileNotFoundError:
             if self.seed_path is None:
                 raise WorkspaceError("This workspace file is missing. Choose another workspace.") from None
@@ -123,6 +132,17 @@ class JsonWorkspaceRepository:
         """
         with self._locked():
             return self._load()
+
+    def read_if_changed(self, revision: int) -> Snapshot | None:
+        """! Return None if the supplied revision is current, without decoding an unchanged file."""
+        try:
+            if self._last_read == (self._stamp(), revision):
+                return None
+        except OSError:
+            # The full read reports a missing or inaccessible file.
+            pass
+        snapshot = self.read()
+        return None if snapshot["revision"] == revision else snapshot
 
     def transact(self, expected_revision: int, transform: Callable[[Snapshot], Snapshot]) -> Snapshot:
         """! Compare the revision and commit a validated snapshot as one operation.
