@@ -519,3 +519,10 @@ The desktop app uses Qt Widgets through PySide6. Its Python core owns workspace 
 - The published 0.1.5 package predates sign-in from other PCs. Increased the version to 0.2.0 and built the EXE and MSI.
 - Added `desktop/windows/publish_release.py` for the public `flowpilot-desktop-releases` repository. It checks the version, notes, source commit and build time, verifies a hidden draft, then publishes and confirms the emailed download link. The registration page, email service and release notes live in that repository.
 - Verified all 820 desktop tests (1 skipped) and 4 Node tests of the email service. Checked the MSI version and the offline update signature. No release was published at this point and no real login was tested.
+
+## 2026-12-31 - Automatic updates at startup
+
+- From 0.2.1, the installed Windows app checks for a newer signed release before sign-in. It downloads, verifies and replaces itself, then reopens with the same library, without a click. Startup was chosen because closing a workspace discards unsaved drafts.
+- The check waits at most 8 seconds. A failed download is retried on three launches. A release that was handed to the installer is never retried automatically, so a rollback cannot loop. The existing **Update now** prompt remains as the fallback.
+- Added `updater/startup.py`, `tests/test_update_startup.py` and a Help entry. Updated README and raised the version to 0.2.1.
+- Verified all 827 desktop tests (1 skipped). A packaged test copy labelled 0.1.9, run in a disposable folder, replaced itself with the published 0.2.0 and opened its sign-in screen in about 60 seconds. Stopping the new version during its first seconds restored the old one.

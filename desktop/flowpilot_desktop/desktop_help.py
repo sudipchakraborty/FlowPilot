@@ -116,6 +116,10 @@ _FAQ = (
     ("Why won’t a document open after I move it?",
      "**Documents → Upload** saves a link. Select the row and choose **Relink** to point to the new location. "
      "Make sure this computer can reach the original file."),
+    ("How does FlowPilot update itself?",
+     "The installed Windows app checks for a new version each time it starts. It downloads the update, replaces "
+     "the old version and reopens before you sign in. Your workspaces stay in place. If an update can’t be "
+     "installed, your current version opens and offers **Update now**."),
     ("Where can I find my version or report a problem?",
      "Choose **About FlowPilot** below for the version or **Workspace information** for the current location "
      "and revision. Click **Support** on the main menu bar to ask a question or report a problem. "

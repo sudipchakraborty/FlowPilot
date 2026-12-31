@@ -30,6 +30,19 @@ def _launch_options(argv):
     return args
 
 
+def _updated(args, opening):
+    """! Let an installed app replace itself before any library, sign-in or draft is open."""
+    if not getattr(sys, "frozen", False) or args.import_from:
+        return False
+    from .updater.startup import update_at_startup
+    arguments = []
+    for option, path in (("--library", args.library), ("--workspace", args.workspace)):
+        if path:
+            arguments = [option, str(path.expanduser())]
+            break
+    return update_at_startup(opening, arguments)
+
+
 def main(argv=None, *, sync_source=False):
     """! Launch the application with the selected JSON workspace."""
     started_ns = time_ns()
@@ -54,6 +67,10 @@ def main(argv=None, *, sync_source=False):
     )
     opening.set_stage("Loading desktop components…")
     app.processEvents()
+
+    if _updated(args, opening):
+        opening.hide()
+        return 0
 
     source = None
     if sync_source and not getattr(sys, "frozen", False):

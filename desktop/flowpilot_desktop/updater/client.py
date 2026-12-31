@@ -23,6 +23,12 @@ _MAX_MANIFEST = 4096
 _MAX_EXECUTABLE = 100 * 1024 * 1024
 
 
+def update_folder() -> Path:
+    """! Per-user staging folder. It survives application exit."""
+    local = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+    return Path(local) / "FlowPilot" / "Updates"
+
+
 class UpdateError(RuntimeError):
     """! A user-facing update failure. The current installation can still run."""
 

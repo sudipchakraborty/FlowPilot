@@ -1,6 +1,5 @@
 """! Application-level signed Windows update checks and voluntary install handoff."""
 
-import os
 import sys
 from pathlib import Path
 from threading import Event
@@ -9,7 +8,7 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
 
 from ..background import BackgroundJob
-from .client import UpdateError, check_update, download_update
+from .client import UpdateError, check_update, download_update, update_folder
 from .install import launch_install
 from .release import VERSION
 
@@ -23,8 +22,7 @@ def _packaged():
 
 def _prepare(release, arguments, detached):
     """! Run download, verification and helper preparation outside the GUI thread."""
-    local = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
-    path = download_update(release, Path(local) / "FlowPilot" / "Updates")
+    path = download_update(release, update_folder())
     launched = False
     try:
         if not detached.is_set():
