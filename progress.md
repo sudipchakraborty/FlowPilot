@@ -526,3 +526,22 @@ The desktop app uses Qt Widgets through PySide6. Its Python core owns workspace 
 - The check waits at most 8 seconds. A failed download is retried on three launches. A release that was handed to the installer is never retried automatically, so a rollback cannot loop. The existing **Update now** prompt remains as the fallback.
 - Added `updater/startup.py`, `tests/test_update_startup.py` and a Help entry. Updated README and raised the version to 0.2.1.
 - Verified all 827 desktop tests (1 skipped). A packaged test copy labelled 0.1.9, run in a disposable folder, replaced itself with the published 0.2.0 and opened its sign-in screen in about 60 seconds. Stopping the new version during its first seconds restored the old one.
+
+## 2027-01-01 - Visible result for requested syncs
+
+- **Sync now**, **Save and sync** and conflict choices show a progress bar above the workspace, then "Your project is synced" or the reason it was not. Success hides after 8 seconds. A problem stays until dismissed or an automatic retry succeeds. Automatic checks still report only in the status bar.
+- **Sync now** stays available during an automatic check and runs one more comparison afterwards, so the result covers the latest edit.
+- Changed `git_sync/controller.py`, `controls.py`, `app.py`, `desktop_help.py` and README. Added four tests to `tests/test_workspace_progress.py`.
+- Verified 88 tests in the 9 related desktop modules, with no failures. The full suite and a real GitHub sync were not run.
+
+## 2027-01-01 - Version in window titles and desktop icon
+
+- The startup, sign-in, main and "Sign in again" windows show the version. The desktop icon is named "FlowPilot <version>" and renamed when an automatically updated version first opens. New `desktop_shortcut.py` changes only the name of this app's own icon.
+- `Run-Desktop.ps1` finds versioned icons and repairs an icon reset by the MSI to a default library that does not exist. That reset had opened an empty library asking for a first administrator instead of the real one in `data/`.
+- `FlowPilot.wxs` creates a versioned desktop icon and removes earlier ones. The definition compiled with WiX using a placeholder EXE. No installer was run and no release was published.
+- Updated Help and README. 120 tests in 16 related modules ran: one new test failed because of its own script. After the fix, all 7 shortcut tests passed. The full suite was not run.
+
+## 2027-01-01 - Release 0.2.2
+
+- The main window title is now "FlowPilot <version>" without the workspace name, which stays in the sidebar and location bar. Raised the version to 0.2.2 for the sync results and version labels above.
+- Ran all 835 desktop tests (1 skipped). One failed because its disposable checkout had no `package.json`, which startup now reads. Fixed that fixture in `tests/test_source_update_restart.py` and the test then passed.

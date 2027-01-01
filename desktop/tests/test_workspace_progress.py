@@ -18,6 +18,7 @@ from flowpilot_desktop.core import JsonWorkspaceRepository
 from flowpilot_desktop.git_sync.controller import SyncController
 from flowpilot_desktop.git_sync.engine import SyncConfig
 from flowpilot_desktop.updater import ui
+from flowpilot_desktop.updater.release import VERSION
 from tests.test_core import seed_data
 from tests.test_sync_engine import TestRemote
 
@@ -88,6 +89,78 @@ class WorkspaceProgressTests(unittest.TestCase):
             self.wait_for(lambda: not sync.busy)
             self.assertFalse(banner.isVisible())
 
+    def test_requested_sync_shows_progress_then_result_but_automatic_checks_stay_quiet(self):
+        sync, banner = self.attach(), self.window.activity
+        self.wait_for(lambda: not sync.busy)
+        self.assertFalse(banner.isVisible())
+        sync.start()
+        self.wait_for(lambda: not sync.busy)
+        self.assertFalse(banner.isVisible())
+        release, head = Event(), self.remote.head
+        self.addCleanup(release.set)
+
+        def wait_for_remote():
+            release.wait(6)
+            return head()
+
+        with patch.object(self.remote, "head", side_effect=wait_for_remote):
+            sync.check.trigger()
+            self.wait_for(lambda: "Checking remote project" in self.visible_text(banner))
+            self.assertTrue(banner.progress.isVisible())
+            self.assertFalse(sync.check.isEnabled())
+            release.set()
+            self.wait_for(lambda: "Your project is synced" in self.visible_text(banner))
+        self.assertFalse(banner.progress.isVisible())
+        self.assertTrue(sync.check.isEnabled())
+        self.assertTrue(banner._expiry.isActive())
+        banner.dismiss.click()
+        self.assertFalse(banner.isVisible())
+
+    def test_sync_now_during_an_automatic_check_includes_the_latest_edit(self):
+        sync, banner = self.attach(), self.window.activity
+        self.wait_for(lambda: not sync.busy)
+        entered, release, capture = Event(), Event(), sync.engine.snapshot.capture
+        self.addCleanup(release.set)
+
+        def wait_after_capture(*args):
+            result = capture(*args)
+            entered.set()
+            release.wait(6)
+            return result
+
+        with patch.object(sync.engine.snapshot, "capture", side_effect=wait_after_capture):
+            self.window.dispatch({"type": "updateWorkspace", "name": "First"})
+            sync.start()
+            self.wait_for(entered.is_set)
+            self.assertFalse(banner.isVisible())
+            sync.check.trigger()
+            self.assertTrue(banner.progress.isVisible())
+            release.set()
+            self.wait_for(lambda: "Your project is synced" in self.visible_text(banner))
+        self.assertFalse(sync.busy)
+        self.assertEqual(sync.engine._base()["signature"], sync.engine.snapshot.signature())
+
+    def test_failed_request_stays_visible_until_an_automatic_retry_succeeds(self):
+        sync, banner = self.attach(), self.window.activity
+        self.wait_for(lambda: not sync.busy)
+        with patch.object(self.remote, "head", side_effect=OSError("secret")):
+            sync.check.trigger()
+            self.wait_for(lambda: "was not synced" in self.visible_text(banner))
+        self.assertNotIn("secret", self.visible_text(banner))
+        self.assertFalse(banner.progress.isVisible())
+        self.assertFalse(banner._expiry.isActive())
+        sync.start()
+        self.wait_for(lambda: not sync.busy)
+        self.assertFalse(banner.isVisible())
+
+    def test_requested_conflict_points_to_project_sync(self):
+        sync, banner = self.attach(), self.window.activity
+        self.wait_for(lambda: not sync.busy)
+        self.remote.latest = None
+        sync.check.trigger()
+        self.wait_for(lambda: "Project sync" in self.visible_text(banner))
+        self.assertIn("was not synced", self.visible_text(banner))
+
     def test_close_keeps_ui_responsive_until_upload_and_final_check_finish(self):
         release = Event()
         push = self.remote.push
@@ -125,6 +198,9 @@ class WorkspaceProgressTests(unittest.TestCase):
         self.assertIn("retry", notice.text())
         notice.accept()
         self.wait_for(lambda: not self.window.isVisible())
+
+    def test_window_title_shows_the_version(self):
+        self.assertEqual(self.window.windowTitle(), f"FlowPilot {VERSION}")
 
     def test_local_workspace_closes_immediately_without_transfer_messages(self):
         self.attach(enabled=False)

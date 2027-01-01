@@ -74,7 +74,8 @@ class SourceUpdateRestartTests(unittest.TestCase):
         (app / "desktop_workspaces.py").write_text(_DESKTOP, encoding="utf-8")
         exclude = client / ".git/info/exclude"
         exclude.parent.mkdir(exist_ok=True)
-        exclude.write_text("/desktop/flowpilot_desktop/\n", encoding="utf-8")
+        exclude.write_text("/desktop/flowpilot_desktop/\n/package.json\n", encoding="utf-8")
+        (client / "package.json").write_text('{"version": "0.0.1"}', encoding="utf-8")  # Startup shows the version.
         library = base / "existing library.json"
         library.write_bytes(b"{}")
         arguments = ["--library", str(library)]

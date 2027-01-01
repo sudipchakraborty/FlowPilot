@@ -32,6 +32,7 @@ from .profile_controls import AvatarButton, profile_gear
 from .profile_dialog import ProfileDialog
 from .selectors import filter_items, scoped_records
 from .theme import THEME_CHOICES, apply_theme
+from .updater.release import VERSION
 from .views import WorkspaceViews
 from .views.progress_info import project_notes
 from .views.projects_view import ProjectsView
@@ -107,7 +108,7 @@ class WorkspaceWindow(QMainWindow):
         self.theme = "system"
         self.project_id = None
         self._projects_open = False
-        self.setWindowTitle("FlowPilot")
+        self.setWindowTitle(f"FlowPilot {VERSION}")
         self.setMinimumSize(820, 560)
         self.resize(1320, 810)
         if icon is not None:
@@ -462,7 +463,7 @@ class WorkspaceWindow(QMainWindow):
             return
         snapshot = self.snapshot
         workspace_name = snapshot["workspace"]["name"]
-        self.setWindowTitle(f"FlowPilot — {workspace_name}")
+        self.setWindowTitle(f"FlowPilot {VERSION}")
         projects = [item for item in snapshot["items"] if item["kind"] == "project"]
         project = next((entry for entry in projects if entry["id"] == self.project_id), None)
         self.project_id = project["id"] if project else None
@@ -655,11 +656,13 @@ class WorkspaceWindow(QMainWindow):
         self.views.setEnabled(False)
         self.views.set_project(None)
         self.shell_pages.setCurrentWidget(self.signed_out_page)
-        self.setWindowTitle("FlowPilot — Sign in again")
+        self.setWindowTitle(f"FlowPilot {VERSION} — Sign in again")
         self.sidebar.set_workspaces([], None, None)
         self.statusBar().clearMessage()
         if self.project_sync:
             self.project_sync.revoke()
+            self.activity.set_sync("")
+            self.activity.clear_result()
         if self.notifications is not None:
             self.notifications.stop()
         self._sync_menu_preferences()
@@ -684,20 +687,25 @@ class WorkspaceWindow(QMainWindow):
         self._refresh_connection()
 
     def attach_project_sync(self, controller):
-        """Show the opening transfer above the workspace and later checks in the status bar."""
+        """Show opening and requested transfers above the workspace, and automatic checks in the status bar."""
         self.project_sync = controller
         self._opening_sync = controller.busy
         controller.progress_changed.connect(self._sync_progress)
         controller.close_ready.connect(self._finish_close)
+        controller.request_finished.connect(self.activity.show_result)
         self._sync_progress(controller.status.text())
 
     def _sync_progress(self, text):
         if self._close_progress is not None:
             if self.project_sync.busy:
                 self._close_progress.set_stage(text)
-        elif self._opening_sync:
-            self._opening_sync = self.project_sync.busy
-            self.activity.set_sync(text if self._opening_sync else "")
+            return
+        busy = self.project_sync.busy
+        if self._opening_sync or self.project_sync.requested:
+            self._opening_sync = self._opening_sync and busy
+            self.activity.set_sync(text if busy else "")
+        if not busy and not self.project_sync.failed:
+            self.activity.clear_problem()
 
     def closeEvent(self, event):
         """Keep the event loop available for progress until the final comparison finishes."""

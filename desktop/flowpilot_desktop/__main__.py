@@ -53,17 +53,19 @@ def main(argv=None, *, sync_source=False):
 
     from .operation_progress import OperationProgress
     from .theme import apply_theme
+    from .updater.release import VERSION
 
     app = QApplication(["FlowPilot"])
     app.setApplicationName("FlowPilot")
     app.setOrganizationName("FlowPilot")
+    app.setApplicationVersion(VERSION)
 
     root = resource_root()
     icon = QIcon(str(root / "public" / "flowpilot.svg"))
     app.setWindowIcon(icon)
     apply_theme(app)
     opening = OperationProgress(
-        "Opening FlowPilot", slow_message="Larger workspaces and slow connections can take longer.",
+        f"Opening FlowPilot {VERSION}", slow_message="Larger workspaces and slow connections can take longer.",
     )
     opening.set_stage("Loading desktop components…")
     app.processEvents()
@@ -81,6 +83,11 @@ def main(argv=None, *, sync_source=False):
             if not source.open(opening):
                 opening.hide()
                 return 0
+
+    # Automated checks use an offscreen display and must leave the real desktop alone.
+    if app.platformName() == "windows":
+        from .desktop_shortcut import update_desktop_label
+        update_desktop_label(root, VERSION)
 
     from .core import WorkspaceError
     from .desktop_workspaces import DesktopWorkspaces

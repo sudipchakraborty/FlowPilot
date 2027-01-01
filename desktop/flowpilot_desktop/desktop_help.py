@@ -110,6 +110,9 @@ _FAQ = (
      "On the original PC, an administrator opens **Edit → Project sync**, selects **Allow sign-in from other PCs** "
      "and chooses **Save and sync**. Use a trusted private repository. On the other PC, select "
      "**Open synced workspace** at sign-in and use the same repository, workspace key and FlowPilot login."),
+    ("How do I know my project is synced?",
+     "Choose **Edit → Sync now**. A progress bar appears above the workspace, followed by **Your project is synced** "
+     "or the reason it wasn’t. Automatic checks show their result at the bottom of the window."),
     ("How do I make a separate copy of a workspace?",
      "Choose **File → Export workspace** in the workspace you want to copy. Use **File → Import workspace** "
      "to open the export as a new local workspace. **Replace active from JSON** overwrites the current workspace."),
@@ -121,7 +124,8 @@ _FAQ = (
      "the old version and reopens before you sign in. Your workspaces stay in place. If an update can’t be "
      "installed, your current version opens and offers **Update now**."),
     ("Where can I find my version or report a problem?",
-     "Choose **About FlowPilot** below for the version or **Workspace information** for the current location "
+     "The version is in the window title, the sign-in window and the desktop icon’s name. "
+     "Choose **About FlowPilot** below for details or **Workspace information** for the current location "
      "and revision. Click **Support** on the main menu bar to ask a question or report a problem. "
      "You can include a screenshot."),
 )

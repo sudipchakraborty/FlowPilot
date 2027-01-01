@@ -20,6 +20,8 @@ Expand a question under **FAQ** or a guide under **Help topics**. Press **Ctrl+F
 
 For a managed laptop with approved Git and Python, use the [source launcher with pull-only updates](#automatic-updates-for-the-python-desktop-app). The MSI and Start menu copy follow the separate packaged update process below.
 
+The version appears in the startup, sign-in and main window titles and in the desktop icon’s name, such as **FlowPilot 0.2.2**. The icon is renamed when an updated version first opens. The Start menu entry stays **FlowPilot**.
+
 From version 0.2.1, the packaged Windows app checks for a newer published build each time it starts, before sign-in. It downloads the update, verifies it, replaces the old executable and reopens with the same library. No click is needed, and workspaces are not touched. If the check takes longer than 8 seconds or the PC is offline, the current version opens. A release that was installed but rolled back, or failed to download on three launches, is not tried automatically again.
 
 FlowPilot also checks in the background when the first workspace opens. If an automatic update was not possible, it asks instead of restarting while you work. **Update now** downloads the executable, verifies its publisher signature and SHA-256, closes the app normally, then restarts with the same library. **Later** keeps the current version until you check again or reopen FlowPilot. Use **Help → Check for updates…** for a manual check and **Help → About FlowPilot** for the running version. If the first restart fails immediately, the helper attempts to restore the previous executable. Windows Installer may still show the version originally installed by MSI.
@@ -42,7 +44,7 @@ Sharing is optional. To keep accounts independent, leave it off and configure th
 
 Manage passwords and permissions on the original PC. Changes take effect on other PCs after publishing and their next online check. Downloaded copies require online verification for each new or remembered sign-in. Turning off **Allow sign-in from other PCs** and completing **Save and sync** withdraws current sign-ins. Do this before disabling sync or changing the destination. Previous Git revisions and existing downloaded files remain. Removing a FlowPilot account does not remove GitHub access.
 
-FlowPilot compares the active workspace on open, every minute by default, and when switching or closing. You can choose 10 seconds instead or use **Edit → Sync now**. The bottom status bar reports progress. Clicking the status opens the sync settings.
+FlowPilot compares the active workspace on open, every minute by default, and when switching or closing. You can choose 10 seconds instead or use **Edit → Sync now**. When you choose **Sync now** or **Save and sync**, a progress bar appears above the workspace, followed by **Your project is synced** or the reason it was not. A problem stays visible until you dismiss it or a retry succeeds. Automatic checks report only in the bottom status bar. Clicking the status opens the sync settings.
 
 On startup, FlowPilot shows the current step while signing in and loading the workspace. A banner shows the initial project sync and any software update check while you work. When you close a synced workspace, FlowPilot finishes any current transfer and checks for final changes. Keep the computer running until the progress window closes. If sync fails, a notice explains when FlowPilot will retry. Offline edits stay on disk.
 
@@ -88,7 +90,7 @@ On a development PC, run this once after the home workspace exists. It sets the 
 
 After editing or pulling code, close FlowPilot and reopen the icon to load the updated source and restore the last workspace. The launcher also checks for changed dependencies. The Start menu keeps opening the installed release. Open only one copy of a library at a time.
 
-Setup can create a missing icon or replace an installer shortcut pointing to the same library. Other shortcuts stay untouched. If an MSI puts the same library shortcut back, the next ordinary `.\Run-Desktop.ps1` launch repairs it. This setting is local to the Windows user and does not enable two-way code sync. To switch back, remove `%LOCALAPPDATA%\FlowPilot\source-shortcut.json` and copy the installed FlowPilot shortcut from the Start menu to the desktop.
+Setup can create a missing icon or replace an installer shortcut pointing to the same library. Other shortcuts stay untouched. If an MSI puts back a shortcut to the same library, or to a default library that does not exist yet, the next ordinary `.\Run-Desktop.ps1` launch repairs it. This setting is local to the Windows user and does not enable two-way code sync. To switch back, remove `%LOCALAPPDATA%\FlowPilot\source-shortcut.json` and copy the installed FlowPilot shortcut from the Start menu to the desktop.
 
 #### Build a Windows package
 

@@ -18,8 +18,10 @@
                            Type="string" Value="[ProductVersion]" KeyPath="yes" />
             <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="FlowPilot"
                       Target="[#FlowPilotExe]" WorkingDirectory="INSTALLFOLDER" Icon="FlowPilot.ico" />
-            <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="FlowPilot"
+            <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="FlowPilot $(Version)"
                       Target="[#FlowPilotExe]" WorkingDirectory="INSTALLFOLDER" Icon="FlowPilot.ico" />
+            <!-- Automatic EXE updates rename the desktop icon, so clear any earlier version's name. -->
+            <RemoveFile Id="EarlierDesktopShortcuts" Directory="DesktopFolder" Name="FlowPilot ?.*.*.lnk" On="both" />
             <RemoveFolder Id="INSTALLFOLDER" On="uninstall" />
             <RemoveFolder Id="USERPROGRAMS" Directory="USERPROGRAMS" On="uninstall" />
           </Component>

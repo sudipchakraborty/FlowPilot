@@ -397,7 +397,7 @@ class DesktopWorkspaceTest(unittest.TestCase):
         self.assertFalse(first.isVisible())
         self.assertTrue(window.isVisible())
         self.assertTrue(window.first_project.isVisible())
-        self.assertIn("Design & Build", window.windowTitle())
+        self.assertEqual(window.snapshot["workspace"]["name"], "Design & Build")
         self.assertEqual(window.repository.account.role, "admin")
         self.assertFalse(window.snapshot["items"])
         self.assertNotEqual(window.notifications.path, first.notifications.path)

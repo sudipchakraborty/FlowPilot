@@ -68,7 +68,22 @@ function Set-FlowPilotDesktopShortcut([string]$Launcher, [string]$HomeFile, [swi
     }
 
     $shortcutShell = New-Object -ComObject WScript.Shell
-    $path = Join-Path $shortcutShell.SpecialFolders.Item('Desktop') 'FlowPilot.lnk'
+    $folder = $shortcutShell.SpecialFolders.Item('Desktop')
+    # The icon's name carries the version. Find it under any earlier version's name.
+    $name = 'FlowPilot.lnk'
+    $package = Join-Path (Split-Path -Parent $Launcher) 'package.json'
+    if (Test-Path -LiteralPath $package -PathType Leaf) {
+        $version = (Get-Content -LiteralPath $package -Encoding UTF8 -Raw | ConvertFrom-Json).version
+        if ($version -match '^\d+\.\d+\.\d+$') { $name = "FlowPilot $version.lnk" }
+    }
+    $wanted = Join-Path $folder $name
+    $path = $wanted
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $earlier = Get-ChildItem -LiteralPath $folder -Filter 'FlowPilot*.lnk' -File |
+            Where-Object { $_.Name -match '^FlowPilot( \d+\.\d+\.\d+)?\.lnk$' } |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($earlier) { $path = $earlier.FullName }
+    }
     $exists = Test-Path -LiteralPath $path -PathType Leaf
     if (-not $exists -and -not $Register) { return }
     $link = $shortcutShell.CreateShortcut($path)
@@ -80,10 +95,11 @@ function Set-FlowPilotDesktopShortcut([string]$Launcher, [string]$HomeFile, [swi
     $installedHome = Join-Path $env:LOCALAPPDATA 'FlowPilot\data\desktop-workspace.json'
     $installerLink = $link.TargetPath -eq $installed -and (
         $link.Arguments -eq ('--library "{0}"' -f $HomeFile) -or
-        (-not $link.Arguments -and $HomeFile -eq $installedHome)
+        # Without a default library, the reset icon would only offer to create a first administrator.
+        (-not $link.Arguments -and ($HomeFile -eq $installedHome -or -not (Test-Path -LiteralPath $installedHome)))
     )
     if ($exists -and -not ($ours -or $installerLink)) {
-        throw 'FlowPilot.lnk points to a different application or library. Left it unchanged.'
+        throw 'The desktop icon (FlowPilot.lnk) points to a different application or library. Left it unchanged.'
     }
     if (-not $ours) {
         $link.TargetPath = $target
@@ -95,6 +111,7 @@ function Set-FlowPilotDesktopShortcut([string]$Launcher, [string]$HomeFile, [swi
         }
         $link.Save()
     }
+    if ($path -ne $wanted) { Move-Item -LiteralPath $path -Destination $wanted }
     if ($Register) {
         $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $preference))
         @{launcher = $Launcher; library = $HomeFile} | ConvertTo-Json |

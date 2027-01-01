@@ -10,6 +10,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from flowpilot_desktop.desktop_shortcut import label_shortcut
+
 
 _LAUNCHER = Path(__file__).resolve().parents[2] / "Run-Desktop.ps1"
 
@@ -24,7 +26,7 @@ function New-Object {
     $proxy = [pscustomobject]@{SpecialFolders = @{Desktop = $env:TEST_DESKTOP}}
     $proxy | Add-Member ScriptMethod CreateShortcut {
         param($path)
-        if ($path -ne $shortcut) { throw 'Unexpected shortcut location' }
+        if ((Split-Path $path -Parent) -ne $env:TEST_DESKTOP) { throw 'Unexpected shortcut location' }
         return $shell.CreateShortcut($path)
     }
     return $proxy
@@ -130,6 +132,52 @@ class DesktopShortcutTests(unittest.TestCase):
         self.assertIn(str(self.launcher), args)
         self.assertIn(str(home), args)
         self.assertEqual(home.read_text(), '{"home":1}')
+
+    def test_reset_icon_is_repaired_and_renamed_for_each_version(self):
+        package = self.root / "package.json"
+        package.write_text('{"version": "0.2.1"}')
+        # The installer link has no library argument, and its default library was never created.
+        self.powershell(r"""
+            New-InstallerLink -arguments ''
+            & .\Run-Desktop.ps1 -DesktopShortcut -PrepareOnly
+        """)
+        self.assertEqual([p.name for p in self.link.parent.iterdir()], ["FlowPilot 0.2.1.lnk"])
+        package.write_text('{"version": "0.3.0"}')
+        args = self.powershell(r"""
+            & .\Run-Desktop.ps1 -Console
+            $shell.CreateShortcut((Join-Path $env:TEST_DESKTOP 'FlowPilot 0.3.0.lnk')).Arguments
+        """)
+        self.assertEqual([p.name for p in self.link.parent.iterdir()], ["FlowPilot 0.3.0.lnk"])
+        self.assertIn(str(self.library), args)
+
+    def test_empty_default_link_is_kept_when_its_library_exists(self):
+        home = Path(self.env["LOCALAPPDATA"]) / "FlowPilot/data/desktop-workspace.json"
+        home.parent.mkdir(parents=True)
+        home.write_text("{}")
+        self.powershell(r"""
+            New-InstallerLink -arguments ''
+            $refused = $false
+            try { & .\Run-Desktop.ps1 -DesktopShortcut -PrepareOnly } catch { $refused = $true }
+            if (-not $refused) { throw 'Replaced a shortcut to another library' }
+        """)
+
+    def test_running_app_labels_only_its_own_icon(self):
+        self.powershell("New-InstallerLink")
+        folder = self.link.parent
+        notes = folder / "FlowPilot notes.lnk"
+        shutil.copyfile(self.link, notes)
+        self.assertIsNone(label_shortcut(folder, "0.2.2", executable=self.root / "Other.exe"))
+        self.assertIsNone(label_shortcut(folder, "0.2.2", launcher=self.launcher))
+        before = self.link.read_bytes()
+        for version in ("0.2.2", "0.10.0"):
+            renamed = label_shortcut(folder, version, executable=self.exe)
+            self.assertEqual(renamed.name, f"FlowPilot {version}.lnk")
+            self.assertEqual(renamed.read_bytes(), before)
+        self.assertIsNone(label_shortcut(folder, "0.10.0", executable=self.exe))
+        self.assertEqual(len(list(folder.iterdir())), 2)
+        renamed.unlink()
+        self.powershell(r"& .\Run-Desktop.ps1 -DesktopShortcut -PrepareOnly")
+        self.assertEqual(label_shortcut(folder, "0.3.0", launcher=self.launcher).name, "FlowPilot 0.3.0.lnk")
 
     def test_other_library_or_unrelated_app_is_never_replaced(self):
         for exe, args in [(self.exe, '--library "other.json"'), (Path(sys.executable), "")]:

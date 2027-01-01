@@ -16,6 +16,7 @@ from .controls import button, text_label
 from .core import WorkspaceError
 from .password_field import PasswordField
 from .password_recovery_dialog import PasswordRecoveryDialog
+from .updater.release import VERSION
 
 
 def _line(label):
@@ -152,7 +153,7 @@ class SignInDialog(QDialog):
                  local_recovery=None, switching=False, autofill=True, authenticate_local=None,
                  authenticate_synced=None):
         super().__init__(parent)
-        self.setWindowTitle("Switch workspace" if switching else "Open FlowPilot")
+        self.setWindowTitle("Switch workspace" if switching else f"Open FlowPilot {VERSION}")
         self.session = None
         self.remembered = None
         self.accounts = accounts

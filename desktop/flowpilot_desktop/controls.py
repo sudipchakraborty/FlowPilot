@@ -2,7 +2,7 @@
 
 from html import escape
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QProgressBar,
@@ -33,13 +33,17 @@ def button(text, *, primary=False, name=None):
 
 
 class WorkspaceActivity(QFrame):
-    """Keep the opening project sync and software check visible independently."""
+    """Show project sync and software check progress independently, then the result of a requested sync."""
 
     def __init__(self):
         super().__init__()
         self.setObjectName("workspaceActivity")
         self.setStyleSheet("QFrame#workspaceActivity { background: palette(highlight); }")
-        self._update = self._sync = ""
+        self._update = self._sync = self._result = ""
+        self._problem = False
+        self._expiry = QTimer(self)
+        self._expiry.setSingleShot(True)
+        self._expiry.timeout.connect(self.clear_result)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(25, 8, 25, 8)
         layout.setSpacing(14)
@@ -51,6 +55,9 @@ class WorkspaceActivity(QFrame):
         self.label = text_label()
         self.label.setWordWrap(True)
         layout.addWidget(self.label, 1)
+        self.dismiss = QPushButton("Dismiss")
+        self.dismiss.clicked.connect(self.clear_result)
+        layout.addWidget(self.dismiss)
         self.hide()
 
     def set_update(self, text):
@@ -59,12 +66,37 @@ class WorkspaceActivity(QFrame):
 
     def set_sync(self, text):
         self._sync = text
+        if text:
+            self.clear_result()  # A new transfer replaces the previous result.
         self._refresh()
 
+    def show_result(self, text, succeeded):
+        """Show a finished sync briefly. A problem stays until it is dismissed or resolved."""
+        self._sync = ""
+        self._result = f"{'✓' if succeeded else '⚠'}  {text}"
+        self._problem = not succeeded
+        self._expiry.stop()
+        if succeeded:
+            self._expiry.start(8000)
+        self._refresh()
+
+    def clear_result(self):
+        self._expiry.stop()
+        self._result = ""
+        self._problem = False
+        self._refresh()
+
+    def clear_problem(self):
+        """Remove an outdated failure after an automatic retry succeeds."""
+        if self._problem:
+            self.clear_result()
+
     def _refresh(self):
-        message = "    ·    ".join(filter(None, (self._sync, self._update)))
+        message = "    ·    ".join(filter(None, (self._result, self._sync, self._update)))
         self.label.setText(message)
         self.progress.setAccessibleName(message)
+        self.progress.setVisible(bool(self._sync or self._update))
+        self.dismiss.setVisible(bool(self._result))
         self.setVisible(bool(message))
 
 

@@ -336,7 +336,7 @@ class SyncedOpenTests(unittest.TestCase):
                 first.switch_workspace()
             path = first.window.workspace_path
             self.assertNotEqual(path, self.pc.home)
-            self.assertIn("Studio", first.window.windowTitle())
+            self.assertIn("Studio", first.window.snapshot["workspace"]["name"])
             close(first)
             with patch.object(SignInDialog, "exec", lambda _: self.fail("unexpected prompt")):
                 resumed = launch()

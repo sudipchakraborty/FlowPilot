@@ -67,6 +67,7 @@ class SyncController(QObject):
 
     progress_changed = Signal(str)
     close_ready = Signal(str)
+    request_finished = Signal(str, bool)  # Result of a sync the user asked for, and whether it succeeded.
 
     def __init__(self, window, *, directory=None, remote_factory=GitHubRemote, replica_credentials=None):
         super().__init__()
@@ -81,6 +82,7 @@ class SyncController(QObject):
         self.messages = SimpleQueue()
         self.job = self.config = self.engine = self.conflict = self.dialog = None
         self.closing = self.closed = False
+        self.requested = self.failed = self._again = False
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.start)
         self.poll = QTimer(self)
@@ -93,7 +95,7 @@ class SyncController(QObject):
         self.settings_action = menu.addAction("Project sync…")
         self.settings_action.triggered.connect(self.settings)
         self.check = menu.addAction("Sync now")
-        self.check.triggered.connect(lambda: self.start(verify=True))
+        self.check.triggered.connect(self.request)
         try:
             self._use(SyncConfig.load(self.directory))
         except (ValueError, OSError, TypeError):
@@ -104,8 +106,9 @@ class SyncController(QObject):
     def busy(self):
         return self.job is not None
 
-    def _use(self, config):
+    def _use(self, config, *, requested=False):
         self.timer.stop()
+        self.failed = self._again = False
         self.config, self.conflict, self.engine = config, None, None
         self.check.setEnabled(False)
         if config and config.enabled:
@@ -113,9 +116,12 @@ class SyncController(QObject):
             remote = self.remote_factory(config.repository, config.key, auth)
             self.engine = SyncEngine(self.path, config, remote, self.directory)
             self.timer.start(config.interval * 1000)
+            self.requested = requested
             self.start(verify=True)
         else:
             self._report("Sync off", "This workspace is stored locally on this computer.")
+            if requested:
+                self.request_finished.emit("Project sync is off. This workspace is stored only on this computer.", True)
 
     def _authorize(self):
         if self.closed or self.closing or self.window.repository.account.role != "admin":
@@ -141,13 +147,14 @@ class SyncController(QObject):
         elif token:
             credentials.save(token)
         config.save(self.directory)
-        self._use(config)
+        self._use(config, requested=True)
 
     def resolve(self, side, reviewed):
         """! Require both a live administrator and the exact conflict shown for review."""
         self._authorize()
         if self.busy or side not in ("local", "remote") or not reviewed or reviewed != self.conflict:
             raise WorkspaceError("The comparison changed. Review the current project versions.")
+        self.requested = True
         self.start(resolution=side, reviewed=reviewed, verify=True)
 
     def settings(self):
@@ -177,6 +184,22 @@ class SyncController(QObject):
             self.dialog.refresh()
         self.progress_changed.emit(text)
 
+    def request(self):
+        """! Sync because the user asked, and report the result even if nothing changed.
+
+        A running check may have read the project before the latest edit. Check
+        once more after it, so that the result covers everything saved so far.
+        """
+        if self.closed or self.closing or not self.engine:
+            return
+        self.requested = True
+        if self.busy:
+            self._again = True
+            self.check.setEnabled(False)
+            self.progress_changed.emit(self.status.text())
+        else:
+            self.start(verify=True)
+
     def start(self, *, verify=False, resolution=None, reviewed=None):
         """! Ignore overlapping ticks. Any edit during a transfer is picked up next time."""
         if self.closed or self.closing or self.busy or not self.engine:
@@ -185,7 +208,8 @@ class SyncController(QObject):
 
     def _submit(self, **options):
         queued = self.busy
-        self.check.setEnabled(False)
+        # Keep Sync now available during an automatic check so that a click is never lost.
+        self.check.setEnabled(not self.requested and not self.closing)
         self.job = self.executor.submit(_sync, self.engine, self.messages.put, self.window.repository, **options)
         self.poll.start(100)
         if not queued:
@@ -224,17 +248,26 @@ class SyncController(QObject):
         result, error = job.result()
         self.job = None
         final = self.closing
-        self.check.setEnabled(not final)
         self.conflict = result.conflict if result else None
+        self.failed = bool(error or self.conflict)
+        again, self._again = self._again, False
+        if again and not final and not self.failed:
+            self._submit(verify=True)
+            return
+        self.check.setEnabled(not final)
         warning = ""
         if error:
             warning = "Project sync couldn’t finish. FlowPilot will retry when you reopen this workspace."
+            message = f"Your project was not synced. {error} Your work is saved on this PC. FlowPilot will retry automatically."
             self._report("Sync pending · Retry", warning if final else
                          f"{error} Local work is saved. Retrying automatically.")
         elif self.conflict:
             detail = ("Both versions have changes. Choose a version to keep or cancel to leave both intact."
                       if self.conflict.remote else "The remote project was deleted. Restore it from this PC or disable sync.")
             warning = "Sync conflict. Your local work is saved. Review Project sync when you reopen this workspace."
+            message = ("Your project was not synced. " + ("This PC and GitHub both have changes."
+                       if self.conflict.remote else "The GitHub copy was deleted.")
+                       + " Open Edit → Project sync… to choose what to do.")
             self._report("Sync conflict · Review", detail)
         else:
             label = {"uploaded": "Uploaded", "downloaded": "Downloaded"}.get(result.action, "Synced")
@@ -242,10 +275,18 @@ class SyncController(QObject):
                       else "Project and attachments are in sync.")
             if not self.config.share_signins and not self.replica:
                 detail += " Usernames and passwords stay on this PC until you allow sign-in from other PCs."
-            self._report(f"{label} · {datetime.now():%H:%M}", detail + " Click for settings.")
+            now = f"{datetime.now():%H:%M}"
+            message = "Your project is synced. " + {
+                "uploaded": f"Your changes were uploaded at {now}.",
+                "downloaded": f"The latest changes were downloaded at {now}.",
+            }.get(result.action, f"Everything is up to date as of {now}.")
+            self._report(f"{label} · {now}", detail + " Click for settings.")
         if final:
             self.shutdown()
             self.close_ready.emit(warning)
+        elif self.requested:
+            self.requested = False
+            self.request_finished.emit(message, not self.failed)
 
     def revoke(self):
         """! Stop scheduling transfers once the current workspace session is revoked."""
