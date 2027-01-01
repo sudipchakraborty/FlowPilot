@@ -113,12 +113,12 @@ class DesktopWorkspaces:
     @param remember Optional saved sign-in adapter.
     @param restore Whether to select the last active workspace on startup.
     @param protected_paths Other application files that user exports may not overwrite.
-    @param launch_arguments Relaunch flags for the interactive app. Omit for offline embedding.
+    @param check_updates Look for a newer installer. Leave off for offline embedding.
     @param synced Optional per-library discovery and remote sign-in service.
     """
 
     def __init__(self, library: WorkspaceLibrary, initial_source: Path, *, settings_factory=QSettings,
-                 remember=None, restore=True, protected_paths=(), icon=None, launch_arguments=None, synced=None):
+                 remember=None, restore=True, protected_paths=(), icon=None, check_updates=False, synced=None):
         self.library = library
         self.initial_source = initial_source
         self._settings_factory = settings_factory
@@ -145,9 +145,9 @@ class DesktopWorkspaces:
         self._resources = ExitStack()
         self._signing_out = False
         self._updates = None
-        if launch_arguments is not None:
+        if check_updates:
             from .updater.ui import UpdateController
-            self._updates = UpdateController(launch_arguments, self._can_leave)
+            self._updates = UpdateController()
 
     def _services(self, path):
         if path != self.library.home and self.library.restore(self.library.identifier(path)) != path:

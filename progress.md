@@ -545,3 +545,10 @@ The desktop app uses Qt Widgets through PySide6. Its Python core owns workspace 
 
 - The main window title is now "FlowPilot <version>" without the workspace name, which stays in the sidebar and location bar. Raised the version to 0.2.2 for the sync results and version labels above.
 - Ran all 835 desktop tests (1 skipped). One failed because its disposable checkout had no `package.json`, which startup now reads. Fixed that fixture in `tests/test_source_update_restart.py` and the test then passed.
+
+## 2027-01-01 - Release 0.2.3 with MSI-only updates
+
+- Installed copies no longer download, replace or run an EXE, because office antivirus flagged it. The background check reads the newest release number from GitHub and **Download installer** opens that version's MSI link in the browser.
+- Removed `updater/install.py`, `updater/startup.py`, `windows/publish_update.py` and their tests. Rewrote `updater/client.py` and simplified `updater/ui.py`. Updated Help and README. Raised the version to 0.2.3.
+- Versions up to 0.2.2 still read the old `desktop-updates` branch, so they need this MSI installed once by hand.
+- Verified all 816 desktop tests (1 skipped), a live version check against GitHub, and the built app's startup with disposable data. The MSI was not installed on a PC.

@@ -1,15 +1,13 @@
-"""! Application-level signed Windows update checks and voluntary install handoff."""
+"""! Check for a newer Windows installer and offer its download link."""
 
 import sys
-from pathlib import Path
-from threading import Event
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from ..background import BackgroundJob
-from .client import UpdateError, check_update, download_update, update_folder
-from .install import launch_install
+from .client import UpdateError, check_update
 from .release import VERSION
 
 
@@ -20,44 +18,11 @@ def _packaged():
     return sys.platform == "win32" and getattr(sys, "frozen", False)
 
 
-def _prepare(release, arguments, detached):
-    """! Run download, verification and helper preparation outside the GUI thread."""
-    path = download_update(release, update_folder())
-    launched = False
-    try:
-        if not detached.is_set():
-            launch_install(release, path, Path(sys.executable), arguments)
-            launched = True
-    finally:
-        # A prepared helper owns the download until the original app exits.
-        if not launched:
-            path.unlink(missing_ok=True)
-
-
-class _InstallProgress(QProgressDialog):
-    """! Keep the application modal until the helper is ready or preparation fails."""
-
-    def reject(self):
-        """! Escape must not hide an installation in progress."""
-
-    def done(self, result):
-        """! Session expiry dismisses editors, but the installer must finish its handoff."""
-
-    def closeEvent(self, event):
-        event.ignore()
-
-
 class UpdateController(QObject):
-    """! Share a single startup check across successive workspace windows.
+    """! Share a single startup check across successive workspace windows."""
 
-    @param arguments Restart flags for the original library or workspace.
-    @param can_leave GUI-thread callback confirming that LAN hosting may stop.
-    """
-
-    def __init__(self, arguments, can_leave):
+    def __init__(self):
         super().__init__()
-        self._arguments = list(arguments)
-        self._can_leave = can_leave
         self._window = self._action = self._dialog = None
         self._activity = None
         self._startup = True
@@ -68,9 +33,6 @@ class UpdateController(QObject):
         self._timer.timeout.connect(self._poll)
         self._check = BackgroundJob(self)
         self._check.finished.connect(self._checked)
-        self._install = BackgroundJob(self)
-        self._install.finished.connect(self._prepared)
-        self._detached = Event()
 
     def attach(self, window, help_menu, *, activity=None):
         """! Bind the Help command and defer the first check until the workspace is visible."""
@@ -82,7 +44,7 @@ class UpdateController(QObject):
         window.destroyed.connect(self._forget)
         self._action = help_menu.addAction("Check for updates…" if _packaged() else "Source update status…")
         self._action.triggered.connect(self._request)
-        self._action.setEnabled(not (self._check.running or self._install.running))
+        self._action.setEnabled(not self._check.running)
         if self._startup or self._pending:
             self._timer.start(0)
 
@@ -92,7 +54,6 @@ class UpdateController(QObject):
             if self._activity:
                 self._activity("")
             self._window.destroyed.disconnect(self._forget)
-            self._window.removeEventFilter(self)
             self._action.setEnabled(False)
             self._action.deleteLater()
             if self._dialog is not None:
@@ -102,15 +63,8 @@ class UpdateController(QObject):
 
     def _forget(self):
         self._timer.stop()
-        self._detached.set()
         self._activity = None
         self._window = self._action = self._dialog = None
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Close and self._install.running and watched is self._window:
-            event.ignore()
-            return True
-        return False
 
     def _poll(self):
         window = self._window
@@ -131,7 +85,7 @@ class UpdateController(QObject):
         release, error = self._pending
         self._pending = None
         if error:
-            self._message(str(error) if isinstance(error, UpdateError) else "Unable to update FlowPilot. Try again.",
+            self._message(str(error) if isinstance(error, UpdateError) else "Unable to check for updates. Try again.",
                           warning=True)
         elif release:
             self._offer(release)
@@ -196,48 +150,19 @@ class UpdateController(QObject):
         box.setWindowTitle("New version available")
         box.setText(f"FlowPilot {release.version} is available.")
         box.setInformativeText(
-            f"You have {VERSION}. Update now to download {release.size / 1024**2:.1f} MB and restart FlowPilot, "
-            "or choose Later to keep working."
+            f"You have {VERSION}. Your browser will download the installer, FlowPilot-Setup.msi. "
+            "When it finishes, close FlowPilot and open the installer. Your workspaces stay in place."
         )
-        update = box.addButton("Update now", QMessageBox.ButtonRole.AcceptRole)
+        download = box.addButton("Download installer", QMessageBox.ButtonRole.AcceptRole)
         later = box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(later)
         box.setEscapeButton(later)
 
         def decide():
-            if (window is self._window and box.clickedButton() is update
-                    and self._can_leave() and window is self._window):
-                self._begin_install(release)
+            if window is self._window and box.clickedButton() is download:
+                if not QDesktopServices.openUrl(QUrl(release.installer_url)):
+                    self._message(f"Could not open your browser. Download the installer from:\n{release.installer_url}",
+                                  warning=True)
 
         self._show(box)
         box.finished.connect(decide)
-
-    def _begin_install(self, release):
-        self._action.setEnabled(False)
-        self._window.installEventFilter(self)
-        progress = _InstallProgress(f"Updating FlowPilot to {release.version}…\nDownloading and verifying the update.",
-                                    None, 0, 0, self._window)
-        progress.setWindowTitle("Updating FlowPilot")
-        progress.setWindowModality(Qt.WindowModality.ApplicationModal)
-        progress.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
-        progress.setMinimumDuration(0)
-        self._dialog = progress
-        progress.show()
-        self._detached = Event()
-        self._install.start(_prepare, release, self._arguments, self._detached)
-
-    def _prepared(self, _result, error):
-        if self._action is not None:
-            self._action.setEnabled(True)
-        if self._detached.is_set():
-            return
-        self._window.removeEventFilter(self)
-        self._dialog.hide()
-        self._dialog.deleteLater()
-        self._dialog = None
-        if error:
-            self._pending = None, error
-            self._poll()
-        else:
-            # Normal close keeps the saved sign-in and lets the host finish project sync.
-            self._window.close()

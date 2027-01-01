@@ -1,4 +1,4 @@
-"""! Windows release identity. The signing key stays in the publisher's Windows vault."""
+"""! Version of the running app."""
 
 import json
 from pathlib import Path
@@ -14,4 +14,3 @@ def _version():
 
 
 VERSION = _version()
-PUBLIC_KEY = "FHXkipTXeVtmctN/HNo4RC3WDF75nhGpUCa/A9yfi34="

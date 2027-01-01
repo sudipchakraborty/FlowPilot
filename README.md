@@ -22,11 +22,9 @@ For a managed laptop with approved Git and Python, use the [source launcher with
 
 The version appears in the startup, sign-in and main window titles and in the desktop icon’s name, such as **FlowPilot 0.2.2**. The icon is renamed when an updated version first opens. The Start menu entry stays **FlowPilot**.
 
-From version 0.2.1, the packaged Windows app checks for a newer published build each time it starts, before sign-in. It downloads the update, verifies it, replaces the old executable and reopens with the same library. No click is needed, and workspaces are not touched. If the check takes longer than 8 seconds or the PC is offline, the current version opens. A release that was installed but rolled back, or failed to download on three launches, is not tried automatically again.
+From version 0.2.3, the installed Windows app never downloads or replaces a program file by itself. Each time it starts, it asks GitHub for the newest release number in the background. If there is a newer version, choose **Download installer** to open the MSI link in your browser, or **Later** to keep working. When the download finishes, close FlowPilot and open **FlowPilot-Setup.msi**. Workspaces are not touched. Use **Help → Check for updates…** for a manual check and **Help → About FlowPilot** for the running version.
 
-FlowPilot also checks in the background when the first workspace opens. If an automatic update was not possible, it asks instead of restarting while you work. **Update now** downloads the executable, verifies its publisher signature and SHA-256, closes the app normally, then restarts with the same library. **Later** keeps the current version until you check again or reopen FlowPilot. Use **Help → Check for updates…** for a manual check and **Help → About FlowPilot** for the running version. If the first restart fails immediately, the helper attempts to restore the previous executable. Windows Installer may still show the version originally installed by MSI.
-
-The update feed is the public `desktop-updates` branch. Ordinary source commits do not trigger installs. Only a newer signed manifest with a matching executable at its specified Git commit can trigger an update. The in-app signature is separate from Windows Authenticode. Earlier builds need a one-time installation of an update-enabled build.
+Versions 0.2.1 and 0.2.2 look for updates in the old `desktop-updates` branch, which no longer receives releases. Install the MSI once on those PCs. Antivirus software can still flag the MSI because it is not signed with a Windows code-signing certificate.
 
 ### Sync a project between computers
 
@@ -68,7 +66,7 @@ On first launch, FlowPilot copies `data/workspace.json` into `data/desktop-works
 
 Use a trusted, writable Git clone of `https://github.com/sudipchakraborty/FlowPilot.git` with `main` tracking `origin/main`. Launch the clone through `.\Run-Desktop.ps1` or its desktop icon using a normal Windows account. Keep endpoint protection enabled. The source updater uses the installed Git and Python and never downloads or launches an updater EXE. First-time Python environment setup is separate.
 
-Before opening the library, FlowPilot checks the current commit on GitHub. A newer commit on the same history is fetched and checked before Git fast-forwards a clean checkout. FlowPilot then restarts once with the same Python interpreter and launch arguments. This trusts the people who can write to the repository's `main` branch. The signed Windows release feed and its version numbers are separate.
+Before opening the library, FlowPilot checks the current commit on GitHub. A newer commit on the same history is fetched and checked before Git fast-forwards a clean checkout. FlowPilot then restarts once with the same Python interpreter and launch arguments. This trusts the people who can write to the repository's `main` branch. The Windows installer releases are separate.
 
 If the network is unavailable, the checkout has local or staged edits, or the histories conflict, FlowPilot opens the local version. The updater also defers changes to Python dependencies, workspaces, unexpected file types, links, or source files that fail validation. Review these changes manually. Use **Help → Source update status…** to see the last startup result. The local record is in `.git/flowpilot-update-status.json`.
 
@@ -98,14 +96,9 @@ To build the standalone EXE and the MSI from source, use 64-bit Python 3.11–3.
 
 If your existing shortcuts open a custom library, build with `.\Build-Desktop.ps1 -UpgradeLibrary .\data\desktop-workspace.json`, substituting your actual home file. Close FlowPilot normally when ready to update and run **FlowPilot-Update-This-PC.msi**. Its desktop and Start menu shortcuts include the absolute path of that library. The library's contents stay on the computer. Use **FlowPilot-Setup.msi** for other computers.
 
-To publish an app update, increase the version in `package.json` and the lockfile, run the tests and build with the default version. The publisher reads the Ed25519 signing key from the publisher's Windows Credential Manager and verifies it against the public key in `updater/release.py`. Keep a secure backup of this key. A replacement key will need a migration through an already trusted version. The first command below runs an offline signing check. The second publishes the executable and manifest to the update branch and verifies its new head.
+To publish an update, increase the version in `package.json` and the lockfile, run the tests and build with the default version. Then publish the MSI as described below. Releases contain the MSI only, never a separate EXE.
 
-```powershell
-.\desktop\.venv\Scripts\python.exe desktop\windows\publish_update.py --exe desktop\dist\FlowPilot.exe
-.\desktop\.venv\Scripts\python.exe desktop\windows\publish_update.py --exe desktop\dist\FlowPilot.exe --publish
-```
-
-#### Publish an installer for new users
+#### Publish an installer
 
 The MSI, release notes, registration page and email service live in the public `sudipchakraborty/flowpilot-desktop-releases` repository. Clone it next to this folder. Its `registration/SETUP.md` covers the one-time email setup.
 
@@ -118,7 +111,7 @@ The MSI, release notes, registration page and email service live in the public `
 .\desktop\.venv\Scripts\python.exe desktop\windows\publish_release.py --publish
 ```
 
-The publisher uses the GitHub sign-in saved by Git. It uploads a hidden draft with the MSI and its checksum, verifies the stored files, publishes the release and downloads the MSI from the emailed address to confirm it. Run `publish_update.py` as well so that installed copies offer the update.
+The publisher uses the GitHub sign-in saved by Git. It uploads a hidden draft with the MSI and its checksum, verifies the stored files, publishes the release and downloads the MSI from the emailed address to confirm it. Installed copies from version 0.2.3 then offer the new version.
 
 The repository is public, so its releases page can also be opened without registering.
 
@@ -133,7 +126,7 @@ git pull --ff-only
 .\Set-CodeSync.ps1
 ```
 
-Right-click your desktop shortcut and open **Properties**. A shortcut running this checkout's `pythonw.exe -m flowpilot_desktop` or `Run-Desktop.ps1` uses the source. A shortcut running `FlowPilot.exe` follows the signed Windows releases. To keep the installed app and create a separate **FlowPilot (source)** shortcut for its library, use the following setup command in place of the second line above. Substitute your actual home file if the shortcut already specifies `--library`. The script prepares the Python environment if missing. Open only one copy of a library at a time.
+Right-click your desktop shortcut and open **Properties**. A shortcut running this checkout's `pythonw.exe -m flowpilot_desktop` or `Run-Desktop.ps1` uses the source. A shortcut running `FlowPilot.exe` follows the installer releases. To keep the installed app and create a separate **FlowPilot (source)** shortcut for its library, use the following setup command in place of the second line above. Substitute your actual home file if the shortcut already specifies `--library`. The script prepares the Python environment if missing. Open only one copy of a library at a time.
 
 ```powershell
 .\Set-CodeSync.ps1 -Library "$env:LOCALAPPDATA\FlowPilot\data\desktop-workspace.json"

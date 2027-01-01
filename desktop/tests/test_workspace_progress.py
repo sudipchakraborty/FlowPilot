@@ -72,7 +72,7 @@ class WorkspaceProgressTests(unittest.TestCase):
         sync = self.attach()
         self.addCleanup(release_sync.set)
         self.addCleanup(release_check.set)
-        updates = ui.UpdateController([], lambda: True)
+        updates = ui.UpdateController()
         self.addCleanup(updates.detach)
         with patch.object(ui, "_packaged", return_value=True), \
                 patch.object(ui, "check_update", side_effect=check_update):
